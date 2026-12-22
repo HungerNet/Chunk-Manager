@@ -1,5 +1,5 @@
 run: true
-version: '1.0-alpha.1'
+version: '1.0-alpha.2'
 description: |
   **New**
   - Follow deleted chunks until Minecraft has generated them again, and see whether the error came back
