@@ -65,8 +65,9 @@ These hold in every release. A change that breaks one of them is a bug.
 8. Anything not understood is reported as "unsupported". It is never called corrupt or changed.
 9. The extension never starts a server.
 
-Release 1 enforces the first rules by construction: its Wings module contains no call that writes,
-renames, deletes, suspends or changes power.
+Reading and changing are kept apart in the code: only `repair/writer.rs` contains calls that write,
+rename, delete or suspend, and it can only write to and delete from `.chunk-manager/<operation>`.
+World files are only ever renamed. Nothing contains a call that changes power.
 
 ## 4. Architecture
 
@@ -348,24 +349,30 @@ chunk into the cleared slot. Other versions and real worlds are still to be test
 
 | Step | Action | If it fails |
 |---|---|---|
-| 1 `confirmed` | Reauthenticate, typed confirmation, compare hashes with the preview | Stop, nothing changed |
-| 2 `locked` | Confirm offline, suspend, sync, confirm offline again | Restore the previous suspension state |
-| 3 `backed_up` | Copy to the volume and to panel storage, read both back, verify SHA-256 | As above |
-| 4 `prepared` | Write the edited file under a temporary name that is not `.mca`, read it back, prove rule 6 | Remove the temporary file, then as above |
-| 5 `swapped` | One rename request per file: original aside, temporary into place | Rename back, verify the hash |
-| 6 `verified` | Read the final file, move external files | Roll back from backup |
-| 7 `done` | Return to the previous suspension state, schedule the recurrence check | – |
+| Confirm | Typed sentence, password, compare hashes with the preview | Stop, nothing changed |
+| `locking` | Confirm offline, suspend, sync, confirm offline again, compare hashes again | Restore the previous suspension state |
+| `backing_up` | For each file: copy to the volume and to panel storage, check both; write the edited file to `.chunk-manager`, check it; prove rule 6 | As above |
+| `swapping` | Check lock and hashes again, then one rename request per file: original aside, new file into place | Put back every file, by what is on the node |
+| `verifying` | Compare every hash with the expected one | As above |
+| `unlocking` | Return to the previous suspension state, resolve the known problems of the chunks | Ask for a decision |
 
-- Every step is written to the database before and after it runs. If the panel stops midway, the
-  server **stays suspended** until a superuser chooses to resume or roll back.
+- The panel's own reauthentication does not exist in 1.2.11, so the password is part of the request
+  and is checked here, at most ten times a minute.
+- Region files are changed before external files are moved away, and the other way around for a
+  restore. An entry never points to a missing file.
+- Every step is written to the database before it runs. If the panel stops midway, the server
+  **stays suspended** until a superuser chooses to undo or to keep the files as they are. There is no
+  "resume": undoing and starting over is simpler to get right.
+- Undoing goes by the hashes on the node, not by the journal, so it works from any point and can be
+  repeated. It refuses to touch anything if a file is neither the old nor the new version.
 - One active operation per server, enforced by a partial unique index.
 - Wings skips a rename without an error if the destination exists, so the returned count and the
   resulting hashes are both checked.
 - `files/write` is not atomic, so it only ever writes temporary files.
 - Suspending a running server makes Wings stop it, and kill it after 30 seconds. That is why step 2
   checks first, and aborts instead of suspending when the server is not offline.
-- Repairs are refused when the world is on a mount that another server also uses, when free space is
-  short, or when the volume holds an unsupported format.
+- Changes are refused when the world is in a mount or behind a link, when free space is short, or when
+  a chunk is stored in an unsupported way.
 
 ### 10.3 Backups and restore
 
@@ -375,15 +382,16 @@ chunk into the cleared slot. Other versions and real worlds are still to be test
 - **Restoring a chunk** adds its old data to the current file and leaves all newer chunks alone. If
   the chunk has been regenerated since, both versions are compared and it needs a second
   confirmation. The current version is backed up first.
-- **Restoring a whole file** is only possible while its hash still matches the one from right after
-  the repair, so newer changes cannot be lost.
+- **Restoring everything** puts the whole files back, as long as their hashes still match those from
+  right after the deletion, so newer changes cannot be lost. Otherwise it goes chunk by chunk.
 - A restore uses the same steps, lock and journal as a repair.
 
-### 10.4 Additional tables
+### 10.4 Additional table
 
-`chunk_manager_operations` (kind, status, step, plan, who, previous suspension state, heartbeat) and
-`chunk_manager_operation_files` (path, hashes before and after, backup locations, step). History
-survives the deletion of a server, with its name stored.
+`chunk_manager_operations`: kind, status, step, chunks, who, previous suspension state, heartbeat, and
+for each file its edit and its hashes before and after. The files are one JSON column instead of the
+planned second table, because they are only ever read and written together. History survives the
+deletion of a server, with its name stored.
 
 ## 11. Release 3: regeneration and Server Experiments
 
@@ -435,8 +443,6 @@ operation as "returned after repair".
 
 | Point | Needed for | Plan |
 |---|---|---|
-| Reading private backups back | Release 2 | The storage API can store, list and remove, but not read. The filesystem driver exposes its directory; S3 needs a direct request with the panel's credentials |
-| S3 privacy | Release 2 | `privatedata/` is only private on S3 if the bucket policy says so. Show a warning, or keep the volume copy only |
 | 1.7.10 and older | First stable release | The format is supported by design, but no file from such a version was available. Fixture or real world needed |
 | Real modded server | First stable release | Try release 1 on a copy of a real server, see [§12](#12-test-plan) |
 | Chunk from an existing server backup | Later | Taking one chunk from a normal panel backup would beat regenerating it |

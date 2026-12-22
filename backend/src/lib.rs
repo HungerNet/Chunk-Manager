@@ -13,6 +13,7 @@ mod logs;
 mod monitor;
 mod node;
 mod preview;
+mod repair;
 mod report;
 mod routes;
 mod scan;
@@ -72,7 +73,7 @@ pub fn list() -> Vec<ConstructedExtension> {
             license_text: None,
         },
         package_name: PACKAGE_NAME,
-        description: "Finds, inspects, and explains broken Minecraft chunks.",
+        description: "Finds, inspects, deletes, and restores Minecraft chunks.",
         authors: &["HungerNet"],
         version: semver::Version::parse(env!("CARGO_PKG_VERSION"))
             .expect("the package version is valid"),

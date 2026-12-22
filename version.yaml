@@ -6,5 +6,6 @@ description: |
   - Tells suspected corruption apart from failed generation, mod errors, and chunks that were never saved
   - Inspect any chunk by its chunk or block coordinates
   - Scan the region files of a dimension for damage
-  - Preview what deleting chunks would touch, without deleting anything
+  - Delete chunks after a preview, with two checked backups and an automatic undo if anything fails
+  - Restore deleted chunks, all or only some of them
   - Issue reports for mod authors, without private details

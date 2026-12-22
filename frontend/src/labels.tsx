@@ -1,7 +1,9 @@
+import { faBan } from '@fortawesome/free-solid-svg-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Badge from '@/elements/data-display/Badge.tsx';
+import Alert from '@/elements/feedback/Alert.tsx';
 import Text from '@/elements/typography/Text.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import {
@@ -63,6 +65,19 @@ export function Row({ label, children }: { label: string; children: ReactNode })
         {children}
       </Text>
     </div>
+  );
+}
+
+/** Reasons why a change is not possible right now. */
+export function Blockers({ blockers }: { blockers: string[] }) {
+  if (blockers.length === 0) return null;
+
+  return (
+    <Alert color='yellow' icon={faBan} title='This is not possible right now'>
+      {blockers.map((blocker) => (
+        <div key={blocker}>{blocker}</div>
+      ))}
+    </Alert>
   );
 }
 

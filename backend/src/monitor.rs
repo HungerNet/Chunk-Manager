@@ -7,6 +7,7 @@ use crate::{
         entry::{Entry, Level, Splitter},
     },
     node::Files,
+    repair::operation::Operation,
     settings,
     store::{self, Cursor, Hit, Problem, ServerRow, now},
     worlds,
@@ -649,6 +650,7 @@ pub async fn clean_up(state: shared::State) -> Result<(), anyhow::Error> {
     tokio::time::sleep(std::time::Duration::from_secs(30)).await;
 
     store::Scan::fail_lost(&state.database, now() - LOST_AFTER).await?;
+    Operation::interrupt_lost(&state.database, now() - LOST_AFTER).await?;
     let settings = settings::load(&state).await?;
     store::clean_up(&state.database, settings.keep_resolved_days).await?;
 

@@ -1,0 +1,32 @@
+CREATE TABLE "chunk_manager_operations" (
+	"uuid" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"server_uuid" uuid,
+	"server_name" text NOT NULL,
+	"kind" text NOT NULL,
+	"source_uuid" uuid,
+	"world" text NOT NULL,
+	"dimension" text NOT NULL,
+	"folder" text NOT NULL,
+	"chunks" jsonb NOT NULL,
+	"files" jsonb NOT NULL,
+	"status" text NOT NULL,
+	"step" text NOT NULL,
+	"files_done" integer DEFAULT 0 NOT NULL,
+	"was_suspended" boolean,
+	"error" text,
+	"created_by" uuid,
+	"created_by_name" text NOT NULL,
+	"heartbeat" timestamp NOT NULL,
+	"created" timestamp NOT NULL,
+	"ended" timestamp,
+	"backup_deleted" timestamp,
+	CONSTRAINT "chunk_manager_operations_kind_check" CHECK ("kind" IN ('delete', 'restore')),
+	CONSTRAINT "chunk_manager_operations_status_check" CHECK ("status" IN ('running', 'done', 'failed', 'interrupted', 'rolled_back')),
+	CONSTRAINT "chunk_manager_operations_step_check" CHECK ("step" IN ('locking', 'backing_up', 'swapping', 'verifying', 'unlocking')),
+	CONSTRAINT "chunk_manager_operations_dimension_check" CHECK ("dimension" IN ('overworld', 'nether', 'end')),
+	CONSTRAINT "chunk_manager_operations_server_uuid_fk" FOREIGN KEY ("server_uuid") REFERENCES "servers"("uuid") ON DELETE SET NULL,
+	CONSTRAINT "chunk_manager_operations_source_uuid_fk" FOREIGN KEY ("source_uuid") REFERENCES "chunk_manager_operations"("uuid") ON DELETE SET NULL,
+	CONSTRAINT "chunk_manager_operations_created_by_fk" FOREIGN KEY ("created_by") REFERENCES "users"("uuid") ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX "chunk_manager_operations_active_idx" ON "chunk_manager_operations" ("server_uuid") WHERE "status" IN ('running', 'interrupted');
+CREATE INDEX "chunk_manager_operations_created_idx" ON "chunk_manager_operations" ("created");

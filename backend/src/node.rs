@@ -1,6 +1,7 @@
 //! Everything the extension asks of Wings, the service that runs on each node.
 //!
-//! Nothing in here can write, rename, or delete a file, or change the state of a server.
+//! Nothing in here can write, rename, or delete a file, or change the state of a server. The calls
+//! that can are all in `repair/writer.rs`.
 
 use axum::http::{Method, StatusCode, header};
 use chrono::{DateTime, Utc};
@@ -17,6 +18,9 @@ use wings_api::{
 };
 
 const PAGE_SIZE: u64 = 500;
+/// Files per request for hashes, which has to fit into a URL.
+const MAX_HASHES: usize = 20;
+const READ_PART: u64 = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The clocks of the panel and its nodes can differ a little.
 const CLOCK_SKEW: i64 = 60;
@@ -26,11 +30,15 @@ pub fn display_error(message: impl Into<String>, status: StatusCode) -> anyhow::
 }
 
 /// Turns a failed call into a message that can be shown without exposing internals.
-fn node_error(action: &str, error: ApiHttpError) -> anyhow::Error {
+pub fn node_error(action: &str, error: ApiHttpError) -> anyhow::Error {
     tracing::warn!("a node could not {action}: {error:?}");
 
     display_error(
         match error {
+            // Something in front of the node answered instead of it, not in a way worth quoting.
+            ApiHttpError::Http(status, _) if status.as_u16() > 500 => {
+                format!("The node could not {action} because it cannot be reached.")
+            }
             ApiHttpError::Http(_, error) => {
                 format!("The node could not {action}: {}.", error.error)
             }
@@ -50,6 +58,7 @@ pub struct Part {
 pub struct FileInfo {
     pub name: String,
     pub is_file: bool,
+    pub is_symlink: bool,
     pub size: u64,
     pub modified: DateTime<Utc>,
 }
@@ -59,6 +68,7 @@ impl From<wings_api::DirectoryEntry> for FileInfo {
         Self {
             name: entry.name.into(),
             is_file: entry.file,
+            is_symlink: entry.symlink,
             size: entry.size,
             modified: entry.modified.to_utc(),
         }
@@ -87,11 +97,23 @@ impl Files {
         })
     }
 
+    pub fn client(&self) -> &WingsClient {
+        &self.client
+    }
+
+    pub fn server_uuid(&self) -> uuid::Uuid {
+        self.server_uuid
+    }
+
     pub async fn server_state(&self) -> Result<ServerState, anyhow::Error> {
+        self.server().await.map(|server| server.state)
+    }
+
+    /// What the node knows about the server, including its locks, mounts, and disk usage.
+    pub async fn server(&self) -> Result<wings_api::Server, anyhow::Error> {
         self.client
             .get_servers_server(self.server_uuid)
             .await
-            .map(|server| server.state)
             .map_err(|error| node_error("report the state of the server", error))
     }
 
@@ -174,6 +196,66 @@ impl Files {
                     .collect()
             })
             .map_err(|error| node_error("calculate the fingerprints of files", error))
+    }
+
+    pub async fn stat_one(&self, path: &str) -> Result<Option<FileInfo>, anyhow::Error> {
+        Ok(self.stat(&[path.to_string()]).await?.into_iter().next())
+    }
+
+    /// SHA-256 of each file, or nothing for those that do not exist.
+    ///
+    /// The node leaves out files that it failed to read, so a missing hash alone proves nothing.
+    pub async fn hashes(
+        &self,
+        paths: &[String],
+    ) -> Result<HashMap<String, Option<String>>, anyhow::Error> {
+        let mut found = HashMap::new();
+        for part in paths.chunks(MAX_HASHES) {
+            found.extend(self.fingerprints(part).await?);
+        }
+
+        let mut hashes = HashMap::new();
+        for path in paths {
+            let hash = found.remove(path);
+            if hash.is_none() && self.stat_one(path).await?.is_some() {
+                return Err(display_error(
+                    format!("The node could not read {path}."),
+                    StatusCode::BAD_GATEWAY,
+                ));
+            }
+            hashes.insert(path.clone(), hash);
+        }
+
+        Ok(hashes)
+    }
+
+    /// Reads a whole file of any size up to `limit` in parts.
+    pub async fn read_all(&self, path: &str, limit: u64) -> Result<Vec<u8>, anyhow::Error> {
+        let gone = || {
+            display_error(
+                format!("{path} changed while it was read."),
+                StatusCode::CONFLICT,
+            )
+        };
+
+        let mut bytes = Vec::new();
+        loop {
+            let start = bytes.len() as u64;
+            let part = self.read(path, start, READ_PART).await?.ok_or_else(gone)?;
+            if part.size > limit {
+                return Err(display_error(
+                    format!("{path} is too large to be changed."),
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                ));
+            }
+            bytes.extend(&part.bytes);
+            if bytes.len() as u64 >= part.size {
+                return Ok(bytes);
+            }
+            if part.bytes.is_empty() {
+                return Err(gone());
+            }
+        }
     }
 
     /// Reads up to `length` raw bytes from `start`. Returns nothing if the file does not exist.

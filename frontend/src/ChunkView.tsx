@@ -15,8 +15,9 @@ import Text from '@/elements/typography/Text.tsx';
 import { bytesToString } from '@/lib/format/size.ts';
 import { useResource } from '@/plugins/resource/useResource.ts';
 import { type ChunkDetails, chunksKey, type Dimension, getChunk, type StoredChunk, type Tally } from './api.ts';
+import DeleteModal from './DeleteModal.tsx';
 import { dimensions, Row, storages, VerdictBadge } from './labels.tsx';
-import PreviewModal from './PreviewModal.tsx';
+import Operations from './Operations.tsx';
 import { ErrorCard } from './ProblemView.tsx';
 
 const states: Record<StoredChunk['content']['state'], { label: string; color: string }> = {
@@ -161,7 +162,7 @@ function ChunkContent({ chunk }: { chunk: ChunkDetails }) {
 export default function ChunkView() {
   const { server = '' } = useParams();
   const [query] = useSearchParams();
-  const [previewing, setPreviewing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const place = {
     server,
     world: query.get('world') ?? '',
@@ -191,12 +192,17 @@ export default function ChunkView() {
           >
             Inspect again
           </Button>
-          <Button onClick={() => setPreviewing(true)}>Preview deletion</Button>
+          <Button color='red' onClick={() => setDeleting(true)}>
+            Delete
+          </Button>
         </Group>
       }
     >
-      <ResourceView resource={resource}>{(chunk) => <ChunkContent chunk={chunk} />}</ResourceView>
-      <PreviewModal opened={previewing} onClose={() => setPreviewing(false)} place={place} chunks={[position]} />
+      <Stack>
+        <Operations server={server} chunk={{ ...place, ...position }} />
+        <ResourceView resource={resource}>{(chunk) => <ChunkContent chunk={chunk} />}</ResourceView>
+      </Stack>
+      <DeleteModal opened={deleting} onClose={() => setDeleting(false)} place={place} chunks={[position]} />
     </AdminContentContainer>
   );
 }

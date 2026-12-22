@@ -24,6 +24,7 @@ import {
   type ProblemState,
   updateProblems,
 } from './api.ts';
+import DeleteModal from './DeleteModal.tsx';
 import {
   chunkLink,
   dimensions,
@@ -34,7 +35,6 @@ import {
   VerdictBadge,
   verdicts,
 } from './labels.tsx';
-import PreviewModal from './PreviewModal.tsx';
 
 /** Where a problem is, unless its log line did not say. */
 export function placeOf(problem: Problem): Place | null {
@@ -89,7 +89,7 @@ export default function ProblemTable({
   const { run, running } = useAction();
   const servers = useResource({ queryKey: [...chunksKey, 'servers'], queryFn: getServerOverviews });
   const [selected, setSelected] = useState<Map<string, Problem>>(new Map());
-  const [previewing, setPreviewing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => setSelected(new Map()), [filter, position]);
 
@@ -235,8 +235,8 @@ export default function ProblemTable({
       </Table>
 
       <ActionBar opened={selected.size > 0}>
-        <Button disabled={!place} onClick={() => setPreviewing(true)}>
-          {place ? 'Preview deletion' : 'Choose chunks of one dimension to preview'}
+        <Button color='red' disabled={!place} onClick={() => setDeleting(true)}>
+          {place ? 'Delete chunks' : 'Choose chunks of one dimension to delete'}
         </Button>
         {filter.state !== 'open' && (
           <Button color='gray' loading={running === 'open'} onClick={() => void change('open', 'Reopened.')}>
@@ -262,7 +262,7 @@ export default function ProblemTable({
         </Button>
       </ActionBar>
 
-      {place && <PreviewModal opened={previewing} onClose={() => setPreviewing(false)} place={place} chunks={chosen} />}
+      {place && <DeleteModal opened={deleting} onClose={() => setDeleting(false)} place={place} chunks={chosen} />}
     </>
   );
 }

@@ -40,6 +40,7 @@ import {
   updateServer,
 } from './api.ts';
 import { chunkLink, dimensions, parseCoordinates, Row, useAction } from './labels.tsx';
+import Operations from './Operations.tsx';
 import ProblemTable, { useProblems } from './ProblemTable.tsx';
 
 function Monitoring({ server }: { server: ServerDetails }) {
@@ -327,6 +328,7 @@ function ServerContent({ server }: { server: ServerDetails }) {
           <FindChunk server={server} place={place} onChange={setChosen} />
           <Scans server={server} place={place} onChange={setChosen} />
         </div>
+        <Operations server={server.uuid} />
         <div>
           <ProblemTable problems={problems} withServer={false} />
         </div>

@@ -170,6 +170,8 @@ export interface Preview {
   files: {
     file: string;
     sha256: string | null;
+    size: number;
+    is_moved: boolean;
     entries: {
       chunk: ChunkPosition;
       slot: number;
@@ -179,7 +181,47 @@ export interface Preview {
     }[];
   }[];
   absent: number;
+  blockers: string[];
+  /** What has to be typed to confirm the deletion. */
+  confirmation: string;
 }
+
+export interface Confirmation {
+  confirmation: string;
+  password: string;
+}
+
+export interface Operation {
+  uuid: string;
+  server: { uuid: string | null; name: string };
+  kind: 'delete' | 'restore';
+  source: string | null;
+  world: string;
+  dimension: Dimension;
+  chunks: ChunkPosition[];
+  files: { path: string; size: number }[];
+  status: 'running' | 'done' | 'failed' | 'interrupted' | 'rolled_back';
+  step: 'locking' | 'backing_up' | 'swapping' | 'verifying' | 'unlocking';
+  files_done: number;
+  error: string | null;
+  created_by: string;
+  created: string;
+  ended: string | null;
+  has_backup: boolean;
+  is_restorable: boolean;
+  /** Errors about the same chunks since the operation ended. */
+  returned: number;
+}
+
+export interface RestorePreview {
+  is_exact: boolean;
+  confirmation: string;
+  chunks: { chunk: ChunkPosition; is_replaced: boolean; warnings: string[] }[];
+  files: { file: string; sha256: string | null }[];
+  blockers: string[];
+}
+
+export type Resolution = 'undo' | 'keep';
 
 export interface Settings {
   check_interval: number;
@@ -245,6 +287,60 @@ export async function cancelScan(uuid: string): Promise<void> {
 
 export async function getPreview({ server, world, dimension }: Place, chunks: ChunkPosition[]): Promise<Preview> {
   return (await axiosInstance.post(`${baseUrl}/servers/${server}/preview`, { world, dimension, chunks })).data.preview;
+}
+
+/** The hashes prove to the backend that the files are still those of the preview. */
+const shown = (files: { file: string; sha256: string | null }[]) =>
+  Object.fromEntries(files.map(({ file, sha256 }) => [file, sha256]));
+
+export async function deleteChunks(
+  { server, world, dimension }: Place,
+  chunks: ChunkPosition[],
+  preview: Preview,
+  confirmation: Confirmation,
+): Promise<void> {
+  await axiosInstance.post(`${baseUrl}/servers/${server}/deletions`, {
+    world,
+    dimension,
+    chunks,
+    files: shown(preview.files),
+    ...confirmation,
+  });
+}
+
+export async function getOperations(server?: string): Promise<Operation[]> {
+  return (await axiosInstance.get(`${baseUrl}/operations`, { params: { server } })).data.operations;
+}
+
+export async function getRestorePreview(operation: string, chunks: ChunkPosition[]): Promise<RestorePreview> {
+  return (await axiosInstance.post(`${baseUrl}/operations/${operation}/restore-preview`, { chunks })).data.preview;
+}
+
+export async function restoreChunks(
+  operation: string,
+  chunks: ChunkPosition[],
+  preview: RestorePreview,
+  replaceNewer: boolean,
+  confirmation: Confirmation,
+): Promise<void> {
+  await axiosInstance.post(`${baseUrl}/operations/${operation}/restores`, {
+    chunks,
+    files: shown(preview.files),
+    replace_newer: replaceNewer,
+    ...confirmation,
+  });
+}
+
+export async function resolveOperation(
+  operation: string,
+  resolution: Resolution,
+  confirmation: Confirmation,
+): Promise<void> {
+  await axiosInstance.post(`${baseUrl}/operations/${operation}/resolve`, { resolution, ...confirmation });
+}
+
+export async function deleteBackup(operation: string, confirmation: Confirmation): Promise<void> {
+  await axiosInstance.post(`${baseUrl}/operations/${operation}/delete-backup`, confirmation);
 }
 
 export async function getSettings(): Promise<Settings> {

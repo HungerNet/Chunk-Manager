@@ -1,4 +1,4 @@
-//! Shows exactly what deleting chunks would touch. Nothing in here can delete anything.
+//! Shows exactly what deleting chunks touches. Nothing in here can delete anything.
 
 use crate::{
     anvil::coords::ChunkPos,
@@ -38,6 +38,9 @@ pub struct PreviewEntry {
 pub struct PreviewFile {
     pub file: String,
     pub sha256: Option<String>,
+    pub size: u64,
+    /// Whether the whole file belongs to a deleted chunk and moves into the backup.
+    pub is_moved: bool,
     pub entries: Vec<PreviewEntry>,
 }
 
@@ -47,6 +50,8 @@ pub struct Preview {
     pub files: Vec<PreviewFile>,
     /// Chunks that have nothing stored, so that a deletion would do nothing.
     pub absent: usize,
+    /// Chunks that must not be touched, because it is unclear how they are stored.
+    pub blockers: Vec<String>,
 }
 
 fn to_entry(chunk: ChunkPos, part: &StoredChunk) -> Option<PreviewEntry> {
@@ -79,11 +84,20 @@ pub async fn build(
         .await?;
 
     let mut entries: BTreeMap<String, Vec<PreviewEntry>> = BTreeMap::new();
+    let mut moved = Vec::new();
+    let mut blockers = Vec::new();
     let mut absent = 0;
     let mut chunks = Vec::new();
     for (chunk, report) in reports {
         let mut is_stored = false;
         for part in &report.parts {
+            if let Content::Unsupported { reason } = &part.content {
+                blockers.push(format!(
+                    "Chunk {}, {} cannot be deleted, because {reason}.",
+                    chunk.x, chunk.z
+                ));
+            }
+            moved.extend(part.external_file.clone());
             if let Some(entry) = to_entry(chunk, part) {
                 is_stored = true;
                 entries.entry(part.file.clone()).or_default().push(entry);
@@ -98,19 +112,31 @@ pub async fn build(
         });
     }
 
-    let paths: Vec<String> = entries.keys().cloned().collect();
-    let mut fingerprints = files.fingerprints(&paths).await?;
+    let files_to_show: Vec<_> = entries
+        .into_iter()
+        .map(|(file, entries)| (file, entries, false))
+        .chain(moved.into_iter().map(|file| (file, Vec::new(), true)))
+        .collect();
+    let paths: Vec<_> = files_to_show
+        .iter()
+        .map(|(file, ..)| file.clone())
+        .collect();
+    let mut hashes = files.hashes(&paths).await?;
+    let mut previewed = Vec::new();
+    for (file, entries, is_moved) in files_to_show {
+        previewed.push(PreviewFile {
+            sha256: hashes.remove(&file).flatten(),
+            size: files.stat_one(&file).await?.map_or(0, |info| info.size),
+            is_moved,
+            file,
+            entries,
+        });
+    }
 
     Ok(Preview {
         chunks,
-        files: entries
-            .into_iter()
-            .map(|(file, entries)| PreviewFile {
-                sha256: fingerprints.remove(&file),
-                file,
-                entries,
-            })
-            .collect(),
+        files: previewed,
         absent,
+        blockers,
     })
 }

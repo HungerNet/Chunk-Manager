@@ -1,4 +1,4 @@
-import { faCircleInfo, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons';
+import { faTriangleExclamation } from '@fortawesome/free-solid-svg-icons';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
@@ -7,20 +7,18 @@ import ResourceView from '@/elements/ResourceView.tsx';
 import Text from '@/elements/typography/Text.tsx';
 import { bytesToString } from '@/lib/format/size.ts';
 import { useResource } from '@/plugins/resource/useResource.ts';
-import { type ChunkPosition, chunksKey, getPreview, type Place, type Preview } from './api.ts';
-import { VerdictBadge } from './labels.tsx';
+import { type ChunkPosition, chunksKey, deleteChunks, getPreview, type Place, type Preview } from './api.ts';
+import ConfirmForm from './ConfirmForm.tsx';
+import { Blockers, useAction, VerdictBadge } from './labels.tsx';
 
 function PreviewContent({ preview }: { preview: Preview }) {
   return (
     <Stack>
-      <Alert color='blue' icon={faCircleInfo} title='Nothing is deleted'>
-        This only shows what a deletion would touch. Chunk Manager cannot delete chunks yet.
+      <Alert color='red' icon={faTriangleExclamation} title='Everything in these chunks is removed'>
+        That includes buildings, chests, and entities. Minecraft generates each chunk again when someone gets close to
+        it. A backup of every file is made first, so the chunks can be restored later.
       </Alert>
-      {preview.state !== 'offline' && (
-        <Alert color='yellow' icon={faTriangleExclamation} title='The server is not offline'>
-          It can change these files at any time, so the preview may be outdated already.
-        </Alert>
-      )}
+      <Blockers blockers={preview.blockers} />
 
       <TitleCard title='Chunks'>
         <Stack gap='sm'>
@@ -46,7 +44,7 @@ function PreviewContent({ preview }: { preview: Preview }) {
       <TitleCard title='Files'>
         <Stack gap='sm'>
           {preview.files.length === 0 && <Text>None of these chunks have anything stored.</Text>}
-          {preview.files.map(({ file, sha256, entries }) => (
+          {preview.files.map(({ file, sha256, is_moved, entries }) => (
             <div key={file} className='min-w-0'>
               <Text fw={600} className='break-all'>
                 {file}
@@ -56,6 +54,7 @@ function PreviewContent({ preview }: { preview: Preview }) {
                   SHA-256 {sha256}
                 </Text>
               )}
+              {is_moved && <Text size='sm'>The whole file belongs to a chunk above and moves into the backup.</Text>}
               {entries.map(({ chunk, slot, bytes, external_file, is_damaged }) => (
                 <Text key={slot} size='sm' className='break-words'>
                   Chunk {chunk.x}, {chunk.z} in slot {slot}
@@ -72,7 +71,7 @@ function PreviewContent({ preview }: { preview: Preview }) {
   );
 }
 
-export default function PreviewModal({
+export default function DeleteModal({
   opened,
   onClose,
   place,
@@ -83,6 +82,7 @@ export default function PreviewModal({
   place: Place;
   chunks: ChunkPosition[];
 }) {
+  const { run, running } = useAction();
   const positions = chunks.map(({ x, z }) => ({ x, z }));
   const resource = useResource({
     queryKey: [...chunksKey, 'preview', place, positions],
@@ -92,8 +92,31 @@ export default function PreviewModal({
   });
 
   return (
-    <Modal title='Preview deletion' opened={opened} onClose={onClose} size='xl'>
-      <ResourceView resource={resource}>{(preview) => <PreviewContent preview={preview} />}</ResourceView>
+    <Modal title='Delete chunks' opened={opened} onClose={onClose} size='xl'>
+      <ResourceView resource={resource}>
+        {(preview) => (
+          <Stack>
+            <PreviewContent preview={preview} />
+            <ConfirmForm
+              phrase={preview.confirmation}
+              label='Delete'
+              disabled={preview.blockers.length > 0}
+              loading={running !== null}
+              onConfirm={(confirmation) =>
+                void run(
+                  'delete',
+                  () => deleteChunks(place, positions, preview, confirmation),
+                  'Deletion started.',
+                ).then((isStarted) => isStarted && onClose())
+              }
+            >
+              <Text size='sm' c='dimmed'>
+                The server cannot be started until this is finished. It is not started afterwards.
+              </Text>
+            </ConfirmForm>
+          </Stack>
+        )}
+      </ResourceView>
     </Modal>
   );
 }

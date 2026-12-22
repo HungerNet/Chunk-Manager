@@ -5,6 +5,7 @@ import Alert from '@/elements/feedback/Alert.tsx';
 import { useResource } from '@/plugins/resource/useResource.ts';
 import { chunksKey, getServerOverviews } from './api.ts';
 import ChunkView from './ChunkView.tsx';
+import Operations from './Operations.tsx';
 import ProblemTable, { useProblems } from './ProblemTable.tsx';
 import ProblemView from './ProblemView.tsx';
 
@@ -30,6 +31,7 @@ function Problems() {
           {failing.map((server) => server.name).join(', ')}
         </Alert>
       )}
+      <Operations className='mb-4' />
       <ProblemTable problems={problems} withServer />
     </AdminContentContainer>
   );
