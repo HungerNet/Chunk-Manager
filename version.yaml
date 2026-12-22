@@ -1,5 +1,5 @@
 run: true
-version: '1.0-alpha.0'
+version: '1.0-alpha.1'
 description: |
   **New**
   - Finds errors about chunks in the logs of monitored servers, and groups them by cause
