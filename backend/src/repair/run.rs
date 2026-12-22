@@ -330,8 +330,9 @@ impl Job {
 
             let uuid = self.operation.uuid;
             backup::store(&self.state, uuid, index, &current).await?;
-            let stored = backup::read(&self.state, uuid, index, MAX_FILE).await?;
-            if stored != current {
+            let stored = backup::read(&self.state, uuid, index, MAX_FILE).await;
+            if stored.as_ref().ok() != Some(&current) {
+                tracing::warn!(operation = %uuid, "a stored backup differs: {:?}", stored.err());
                 return Err(display_error(
                     "The panel could not store a correct backup.",
                     StatusCode::INTERNAL_SERVER_ERROR,

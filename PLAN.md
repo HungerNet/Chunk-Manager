@@ -471,4 +471,7 @@ release while `version.yaml` has `run: true`. It stays `false` until release 1 m
 | 2026-12-22 | Every request of a deletion failed once, before and after it took effect; the node gone for good from every step of the swap on; the panel killed at every step | World always as before or finished. Server locked whenever a decision was needed, and undoing restored every file |
 | 2026-12-22 | Damaged and missing copies, region file missing, server suspended before, running server, links, full disk, four deletions at once, foreign change before an undo | As designed |
 | 2026-12-22 | 22 routes as the same five callers | All refused |
+| 2026-12-22 | The same failures for every request of a restore | Same result |
+| 2026-12-22 | Panel killed during a swap and restarted, without help | Noticed after 2 minutes, server still locked, undo restored every file |
+| 2026-12-22 | Second copy in a bucket (moto): restored from it alone, deleted, and bucket gone during a deletion | Pass; without the bucket nothing is changed |
 | Open | A copy of a real modded server, files from 1.7.10 and older, a node over a real network | Needed before `run: true` |

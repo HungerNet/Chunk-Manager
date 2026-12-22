@@ -3,9 +3,9 @@
 //! The panel never serves files from `privatedata`. A bucket can still be public by its own
 //! settings, which is why the names of the files cannot be guessed.
 
-use crate::PACKAGE_NAME;
-use anyhow::Context;
+use crate::{PACKAGE_NAME, node::display_error};
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
+use axum::http::StatusCode;
 use shared::settings::StorageDriver;
 use std::path::Path;
 use tokio::io::AsyncReadExt;
@@ -24,7 +24,13 @@ pub async fn store(
         .storage
         .store(path(operation, index), content, "application/octet-stream")
         .await
-        .context("failed to store a backup in the panel")?;
+        .map_err(|error| {
+            tracing::warn!(operation = %operation, "failed to store a backup: {error:?}");
+            display_error(
+                "The panel could not store its copy of the backup.",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
 
     Ok(())
 }

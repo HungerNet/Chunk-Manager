@@ -2,7 +2,7 @@
 name = "dev_hungernet_chunkmanager"
 version = "0.1.0"
 edition = "2024"
-description = "Finds, inspects, and explains broken Minecraft chunks."
+description = "Finds, inspects, deletes, and restores Minecraft chunks."
 authors = ["HungerNet"]
 
 [dependencies]
