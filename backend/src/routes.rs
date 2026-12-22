@@ -4,7 +4,7 @@ use crate::{
     inspect,
     logs::classify::{Dimension, Family},
     node::Files,
-    preview,
+    preview, regeneration,
     repair::{
         backup,
         operation::{NewOperation, Operation, OperationFile, OperationKind, OperationStatus, Step},
@@ -62,6 +62,10 @@ pub fn router() -> OpenApiRouter<State> {
             post(preview_restore),
         )
         .route("/operations/{operation}/restores", post(restore_chunks))
+        .route(
+            "/operations/{operation}/regeneration",
+            get(show_regeneration),
+        )
         .route("/operations/{operation}/resolve", post(resolve_operation))
         .route("/operations/{operation}/delete-backup", post(delete_backup))
         .route("/scans/{scan}", get(show_scan).delete(cancel_scan))
@@ -865,6 +869,46 @@ async fn show_operation(state: GetState, Path(uuid): Path<uuid::Uuid>) -> ApiRes
     let operation = find_operation(&state, uuid).await?;
 
     ApiResponse::new_serialized(json!({ "operation": operation.into_api() })).ok()
+}
+
+/// How far Minecraft is with generating deleted chunks again.
+async fn show_regeneration(state: GetState, Path(uuid): Path<uuid::Uuid>) -> ApiResponseResult {
+    let operation = find_operation(&state, uuid).await?;
+    if operation.kind != OperationKind::Delete || operation.status != OperationStatus::Done {
+        return Err(
+            invalid("Only finished deletions can be followed.").with_status(StatusCode::CONFLICT)
+        );
+    }
+    let server_uuid = operation
+        .server_uuid
+        .ok_or_else(|| not_found("The server does not exist anymore."))?;
+    let server = find_server(&state, server_uuid).await?;
+    let files = Files::open(&state, &server).await?;
+    let row = ServerRow::get(&state.database, server.uuid).await?;
+    let is_main_world = worlds::discover(&files, &row.extra_worlds)
+        .await?
+        .iter()
+        .any(|world| world.is_main && world.name == operation.world);
+    let limit = settings::load(&state).await?.max_chunk_bytes();
+    let chunks = regeneration::follow(
+        &state,
+        &files,
+        &operation,
+        server.uuid,
+        is_main_world,
+        limit,
+    )
+    .await?;
+
+    ApiResponse::new_serialized(json!({
+        "regeneration": {
+            "state": files.server_state().await?,
+            "is_monitored": row.monitoring,
+            "uuid_short": format!("{:08x}", server.uuid_short),
+            "chunks": chunks,
+        }
+    }))
+    .ok()
 }
 
 /// A restore as it would happen right now.

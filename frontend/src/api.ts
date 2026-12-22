@@ -211,6 +211,8 @@ export interface Operation {
   is_restorable: boolean;
   /** Errors about the same chunks since the operation ended. */
   returned: number;
+  /** Those that were already known before it. */
+  returned_known: number;
 }
 
 export interface RestorePreview {
@@ -219,6 +221,21 @@ export interface RestorePreview {
   chunks: { chunk: ChunkPosition; is_replaced: boolean; warnings: string[] }[];
   files: { file: string; sha256: string | null }[];
   blockers: string[];
+}
+
+export interface ChunkProgress {
+  chunk: ChunkPosition;
+  progress: 'missing' | 'unfinished' | 'generated' | 'restored' | 'damaged' | 'unsupported';
+  saved: string | null;
+  teleport: string | null;
+  errors: { uuid: string; title: string; is_known: boolean }[];
+}
+
+export interface Regeneration {
+  state: ServerState;
+  is_monitored: boolean;
+  uuid_short: string;
+  chunks: ChunkProgress[];
 }
 
 export type Resolution = 'undo' | 'keep';
@@ -310,6 +327,10 @@ export async function deleteChunks(
 
 export async function getOperations(server?: string): Promise<Operation[]> {
   return (await axiosInstance.get(`${baseUrl}/operations`, { params: { server } })).data.operations;
+}
+
+export async function getRegeneration(operation: string): Promise<Regeneration> {
+  return (await axiosInstance.get(`${baseUrl}/operations/${operation}/regeneration`)).data.regeneration;
 }
 
 export async function getRestorePreview(operation: string, chunks: ChunkPosition[]): Promise<RestorePreview> {

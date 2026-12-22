@@ -15,6 +15,7 @@ import Text from '@/elements/typography/Text.tsx';
 import { bytesToString } from '@/lib/format/size.ts';
 import { useResource } from '@/plugins/resource/useResource.ts';
 import { type ChunkDetails, chunksKey, type Dimension, getChunk, type StoredChunk, type Tally } from './api.ts';
+import Copies from './Copies.tsx';
 import DeleteModal from './DeleteModal.tsx';
 import { dimensions, Row, storages, VerdictBadge } from './labels.tsx';
 import Operations from './Operations.tsx';
@@ -199,6 +200,7 @@ export default function ChunkView() {
       }
     >
       <Stack>
+        <Copies place={place} chunk={position} />
         <Operations server={server} chunk={{ ...place, ...position }} />
         <ResourceView resource={resource}>{(chunk) => <ChunkContent chunk={chunk} />}</ResourceView>
       </Stack>

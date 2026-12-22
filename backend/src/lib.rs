@@ -13,6 +13,7 @@ mod logs;
 mod monitor;
 mod node;
 mod preview;
+mod regeneration;
 mod repair;
 mod report;
 mod routes;

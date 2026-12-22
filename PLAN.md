@@ -3,9 +3,8 @@
 A panel extension that lets superusers find, inspect and safely repair individual Minecraft
 chunks.
 
-Release 1 (read-only) is implemented, see the [status log](#15-status-log) for what was checked.
-Nothing in it can write to a server. Releases 2 and 3 are not started, and are specified far enough
-to show that release 1 does not have to be redone for them.
+All three releases are implemented. The [status log](#15-status-log) shows what was checked, and
+[§14](#14-open-points) what was not.
 
 Contents
 
@@ -63,11 +62,11 @@ These hold in every release. A change that breaks one of them is a bug.
 6. Every other chunk in an edited file must be proven byte-identical before the file is swapped in.
 7. An error in a log is never treated as proof of corruption, or as proof that the chunk was saved.
 8. Anything not understood is reported as "unsupported". It is never called corrupt or changed.
-9. The extension never starts a server.
+9. The extension never starts a server, and never sends it a command.
 
 Reading and changing are kept apart in the code: only `repair/writer.rs` contains calls that write,
 rename, delete or suspend, and it can only write to and delete from `.chunk-manager/<operation>`.
-World files are only ever renamed. Nothing contains a call that changes power.
+World files are only ever renamed. Nothing contains a call that changes power or uses the console.
 
 ## 4. Architecture
 
@@ -395,21 +394,37 @@ deletion of a server, with its name stored.
 
 ## 11. Release 3: regeneration and Server Experiments
 
-**Regeneration** is guided. After a deletion, the superuser starts the server and can then have the
-extension send `/forceload add` for the selected chunks, wait, inspect them, and remove the
-forceload. The command exists from 1.13.2 on, not in 1.12.2. Where it is missing, the page asks for a
-visit to the area instead.
+**Regeneration** is guided, and the extension only reads. After a deletion, "Generate again" lists what
+the superuser does: start the server, visit the chunk, and wait for the next save. For the main world
+it offers a teleport command to copy, which works from Minecraft 1.13 on. Every 10 seconds it reads
+the chunks again and says for each whether it is not saved yet, not finished, generated, restored
+from the backup, or damaged, and whether errors about it appeared after the deletion. This works for
+every version, because it goes by what is stored.
 
-Before confirming, the page explains that the result depends on the seed, Minecraft version, mods,
-datapacks and generator settings. If any of these changed, terrain can differ and leave visible
-seams. If a mod causes the error, it will probably return.
+The page explains that the result depends on the seed, Minecraft version, mods, data packs and
+generator settings. If any of these changed, terrain can differ and leave visible seams. If a mod
+causes the error, it will probably return.
+
+**No `/forceload`.** The first plan was that the extension sends `/forceload add` for the chunks. The
+code of 1.16.5, 1.20.1 and 26.4.1 rules that out: it marks the chunk first and then generates it on
+the main thread. The chunks in question are the ones whose generation may fail. If that crashes the
+server after the mark was saved, the server generates the chunk again on every start and crashes
+again. After a visit, that can only happen when the same player joins again, and the chunk can be
+restored before that.
 
 **Server Experiments** gives the safest test: copy the server, repair the chunk there, start it, and
-only then repair the original. Server Experiments has no interface for other extensions yet, so this
-needs a small addition to it, or starts as a link with the source server filled in.
+only then repair the original. If that extension is installed, the chunk page and the deletion preview
+link to the same chunk on every copy, or to a new copy with the server filled in. On a copy, they say
+so and link back to the original. This needs no change in Server Experiments. The interface asks its
+list of experiments with the rights of the superuser, and shows nothing if the answer is missing or
+unexpected.
 
-**Recurrence check**: after a repair, a new error for the same chunk and signature is shown on the
-operation as "returned after repair".
+**Recurrence check**: errors about a chunk after its deletion are shown on the operation, separately
+for errors that were known before and new ones.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /operations/{operation}/regeneration` | State of each deleted chunk, and errors since then |
 
 ## 12. Test plan
 
@@ -447,9 +462,8 @@ operation as "returned after repair".
 | Real modded server | First stable release | Try release 1 on a copy of a real server, see [§12](#12-test-plan) |
 | Chunk from an existing server backup | Later | Taking one chunk from a normal panel backup would beat regenerating it |
 
-**Release workflow.** With the workflow from Server Experiments, every push to `main` publishes a
-release while `version.yaml` has `run: true`. It stays `false` until release 1 meets
-[§9.6](#96-done-when).
+**Release workflow.** Every push to `main` publishes a release while `version.yaml` has `run: true`,
+which it has since 1.0-alpha.1.
 
 ## 15. Status log
 
@@ -474,4 +488,9 @@ release while `version.yaml` has `run: true`. It stays `false` until release 1 m
 | 2026-12-22 | The same failures for every request of a restore | Same result |
 | 2026-12-22 | Panel killed during a swap and restarted, without help | Noticed after 2 minutes, server still locked, undo restored every file |
 | 2026-12-22 | Second copy in a bucket (moto): restored from it alone, deleted, and bucket gone during a deletion | Pass; without the bucket nothing is changed |
-| Open | A copy of a real modded server, files from 1.7.10 and older, a node over a real network | Needed before `run: true` |
+| 2026-12-22 | `/forceload` read in 1.16.5, 1.20.1 and 26.4.1 | Marks before it generates, so it is not used, see [§11](#11-release-3-regeneration-and-server-experiments) |
+| 2026-12-22 | Release 3 built: guided regeneration, links to Server Experiments | 59 unit tests pass |
+| 2026-12-22 | Chunks missing, unfinished, generated, damaged and restored after a deletion, with a known and a new error in the log. The chunks were written by a script, not by a running server | Told apart, also after a restore was reversed; reading changed no file |
+| 2026-12-22 | Next to Server Experiments in a browser: no copy, one copy, on a copy, and answers that are missing or unexpected. The experiments were rows in the database | Links lead to the same chunk; without an answer nothing is shown |
+| 2026-12-22 | 23 routes as the same five callers | All refused |
+| Open | A copy of a real modded server, files from 1.7.10 and older, a node over a real network | Needed before the first stable release |

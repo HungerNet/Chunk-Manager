@@ -2,10 +2,8 @@ run: true
 version: '1.0-alpha.1'
 description: |
   **New**
-  - Finds errors about chunks in the logs of monitored servers, and groups them by cause
-  - Tells suspected corruption apart from failed generation, mod errors, and chunks that were never saved
-  - Inspect any chunk by its chunk or block coordinates
-  - Scan the region files of a dimension for damage
-  - Delete chunks after a preview, with two checked backups and an automatic undo if anything fails
-  - Restore deleted chunks, all or only some of them
-  - Issue reports for mod authors, without private details
+  - Follow deleted chunks until Minecraft has generated them again, and see whether the error came back
+  - Links to the same chunk on a copy of the server, if Server Experiments is installed
+
+  **Improved**
+  - The list of changes tells errors that came back apart from new ones

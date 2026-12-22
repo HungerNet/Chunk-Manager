@@ -9,6 +9,7 @@ import { bytesToString } from '@/lib/format/size.ts';
 import { useResource } from '@/plugins/resource/useResource.ts';
 import { type ChunkPosition, chunksKey, deleteChunks, getPreview, type Place, type Preview } from './api.ts';
 import ConfirmForm from './ConfirmForm.tsx';
+import Copies from './Copies.tsx';
 import { Blockers, useAction, VerdictBadge } from './labels.tsx';
 
 function PreviewContent({ preview }: { preview: Preview }) {
@@ -96,6 +97,7 @@ export default function DeleteModal({
       <ResourceView resource={resource}>
         {(preview) => (
           <Stack>
+            <Copies place={place} chunk={positions.length === 1 ? positions[0] : undefined} />
             <PreviewContent preview={preview} />
             <ConfirmForm
               phrase={preview.confirmation}

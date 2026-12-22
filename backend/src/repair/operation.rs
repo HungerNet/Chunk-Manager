@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shared::database::Database;
 use sqlx::types::Json;
+use std::collections::HashSet;
 
 const MAX_LISTED: i64 = 50;
 
@@ -96,6 +97,8 @@ pub struct Operation {
     pub backup_deleted: Option<NaiveDateTime>,
     /// Errors about the same chunks since the operation ended.
     pub returned: i64,
+    /// Those that were already known before it.
+    pub returned_known: i64,
 }
 
 pub struct NewOperation<'a> {
@@ -114,8 +117,13 @@ pub struct NewOperation<'a> {
 macro_rules! select_operations {
     ($rest:literal) => {
         concat!(
-            "SELECT operations.*, (
-                SELECT COUNT(*) FROM chunk_manager_problems AS problems
+            "SELECT operations.*, errors.returned, errors.returned_known
+            FROM chunk_manager_operations AS operations
+            CROSS JOIN LATERAL (
+                SELECT COUNT(*) AS returned,
+                    COUNT(*) FILTER (WHERE problems.first_seen < operations.created)
+                        AS returned_known
+                FROM chunk_manager_problems AS problems
                 WHERE problems.server_uuid = operations.server_uuid
                     AND problems.state = 'open' AND problems.last_seen > operations.ended
                     AND COALESCE(problems.world, operations.world) = operations.world
@@ -124,8 +132,7 @@ macro_rules! select_operations {
                         SELECT 1 FROM jsonb_array_elements(operations.chunks) AS chunk
                         WHERE (chunk->>'x')::int = problems.x AND (chunk->>'z')::int = problems.z
                     )
-            ) AS returned
-            FROM chunk_manager_operations AS operations ",
+            ) AS errors ",
             $rest
         )
     };
@@ -157,6 +164,35 @@ impl Operation {
         .await
     }
 
+    /// Chunks whose newest change is a restore from the backup of this operation.
+    pub async fn restored_chunks(&self, database: &Database) -> Result<Vec<ChunkPos>, sqlx::Error> {
+        let changes: Vec<(Json<Vec<ChunkPos>>, bool)> = sqlx::query_as(
+            "SELECT chunks, source_uuid IS NOT DISTINCT FROM $1
+            FROM chunk_manager_operations
+            WHERE server_uuid = $2 AND folder = $3 AND status = 'done' AND created > $4
+            ORDER BY created",
+        )
+        .bind(self.uuid)
+        .bind(self.server_uuid)
+        .bind(&self.folder)
+        .bind(self.created)
+        .fetch_all(database.write())
+        .await?;
+
+        let mut restored = HashSet::new();
+        for (Json(chunks), is_restore) in changes {
+            if is_restore {
+                restored.extend(chunks);
+            } else {
+                for chunk in &chunks {
+                    restored.remove(chunk);
+                }
+            }
+        }
+
+        Ok(restored.into_iter().collect())
+    }
+
     pub async fn is_server_busy(
         database: &Database,
         server_uuid: uuid::Uuid,
@@ -183,7 +219,7 @@ impl Operation {
                     files, status, step, created_by, created_by_name, heartbeat, created)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'locking', $10, $11, $12, $12)
             ON CONFLICT (server_uuid) WHERE status IN ('running', 'interrupted') DO NOTHING
-            RETURNING *, 0::bigint AS returned",
+            RETURNING *, 0::bigint AS returned, 0::bigint AS returned_known",
         )
         .bind(new.server_uuid)
         .bind(new.server_name)
@@ -379,6 +415,7 @@ impl Operation {
             "has_backup": has_copies,
             "is_restorable": is_restorable,
             "returned": self.returned,
+            "returned_known": self.returned_known,
         })
     }
 }

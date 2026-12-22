@@ -30,6 +30,7 @@ import {
 } from './api.ts';
 import ConfirmForm from './ConfirmForm.tsx';
 import { Blockers, chunkLink, dimensions, useAction } from './labels.tsx';
+import RegenerationView from './Regeneration.tsx';
 
 const statuses: Record<Operation['status'], { label: string; color: string }> = {
   running: { label: 'Running', color: 'blue' },
@@ -51,7 +52,7 @@ const MAX_LINKS = 12;
 /** The backup and the original on the server, and the backup in the panel. */
 const COPIES = 3;
 
-type Action = 'restore' | 'undo' | 'keep' | 'delete-backup';
+type Action = 'restore' | 'regenerate' | 'undo' | 'keep' | 'delete-backup';
 
 const name = ({ x, z }: ChunkPosition) => `${x}, ${z}`;
 
@@ -147,10 +148,9 @@ function RestoreContent({ operation, onClose }: { operation: Operation; onClose:
   );
 }
 
-const decisions: Record<
-  Exclude<Action, 'restore'>,
-  { title: string; phrase: string; label: string; text: string; success: string }
-> = {
+type Decision = Exclude<Action, 'restore' | 'regenerate'>;
+
+const decisions: Record<Decision, { title: string; phrase: string; label: string; text: string; success: string }> = {
   undo: {
     title: 'Put every file back',
     phrase: 'undo',
@@ -174,13 +174,20 @@ const decisions: Record<
   },
 };
 
+function titleOf(action: Action): string {
+  if (action === 'restore') return 'Restore chunks';
+  if (action === 'regenerate') return 'Generate the chunks again';
+
+  return decisions[action].title;
+}
+
 function DecisionContent({
   operation,
   action,
   onClose,
 }: {
   operation: Operation;
-  action: Exclude<Action, 'restore'>;
+  action: Decision;
   onClose: () => void;
 }) {
   const { run, running } = useAction();
@@ -269,11 +276,17 @@ function OperationRow({
       )}
       {operation.kind === 'delete' && returned > 0 && (
         <Text size='sm' c='yellow'>
-          Errors about these chunks came back afterwards, so the stored data was not the only cause. A mod or data pack
-          that fails while it generates the chunk is likely.
+          {operation.returned_known > 0
+            ? 'The same errors came back afterwards, so the stored data was not the only cause. A mod or data pack that fails while it generates the chunk is likely.'
+            : 'There are new errors about these chunks since then.'}
         </Text>
       )}
       <Group gap='xs' mt='xs'>
+        {operation.kind === 'delete' && status === 'done' && server.uuid && (
+          <Button size='xs' onClick={() => onAct('regenerate')}>
+            Generate again
+          </Button>
+        )}
         {operation.is_restorable && (
           <Button size='xs' variant='default' onClick={() => onAct('restore')}>
             Restore
@@ -349,14 +362,10 @@ export default function Operations({
           />
         ))}
       </Stack>
-      <Modal
-        title={open && open.action !== 'restore' ? decisions[open.action].title : 'Restore chunks'}
-        opened={open !== null}
-        onClose={close}
-        size='lg'
-      >
+      <Modal title={open && titleOf(open.action)} opened={open !== null} onClose={close} size='lg'>
         {open?.action === 'restore' && <RestoreContent operation={open.operation} onClose={close} />}
-        {open && open.action !== 'restore' && (
+        {open?.action === 'regenerate' && <RegenerationView operation={open.operation} />}
+        {open && open.action !== 'restore' && open.action !== 'regenerate' && (
           <DecisionContent operation={open.operation} action={open.action} onClose={close} />
         )}
       </Modal>
