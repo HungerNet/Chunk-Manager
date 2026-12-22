@@ -1,0 +1,28 @@
+[package]
+name = "dev_hungernet_chunkmanager"
+version = "0.1.0"
+edition = "2024"
+description = "Finds, inspects, and explains broken Minecraft chunks."
+authors = ["HungerNet"]
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+flate2 = "1.1.10"
+futures-util = { workspace = true }
+hex = { workspace = true }
+regex = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+shared = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+utoipa-axum = { workspace = true }
+uuid = { workspace = true }
+wings-api = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh32"] }

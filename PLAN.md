@@ -3,11 +3,9 @@
 A panel extension that lets superusers find, inspect and safely repair individual Minecraft
 chunks.
 
-Nothing is implemented yet. This file was written after reading the panel, Wings, the extension
-docs, Discord Component Embeds and Server Experiments. Release 1 is specified in full. Releases 2
-and 3 are specified far enough to show that release 1 does not have to be redone for them.
-
-"Chunk Manager" is a working name, see [§1](#1-name).
+Release 1 (read-only) is implemented, see the [status log](#15-status-log) for what was checked.
+Nothing in it can write to a server. Releases 2 and 3 are not started, and are specified far enough
+to show that release 1 does not have to be redone for them.
 
 Contents
 
@@ -33,11 +31,11 @@ Contents
 
 | Name | Package id | For | Against |
 |---|---|---|---|
-| **Chunk Manager** (recommended) | `dev.hungernet.chunkmanager` | Matches the repository and the plain naming of Server Experiments and Audit Manager; covers inspection, repair and restore | Generic |
+| **Chunk Manager** (chosen) | `dev.hungernet.chunkmanager` | Matches the repository and the plain naming of Server Experiments and Audit Manager; covers inspection, repair and restore | Generic |
 | Chunk Repair | `dev.hungernet.chunkrepair` | Says why you open it | Oversells release 1, which repairs nothing |
 | World Repair | `dev.hungernet.worldrepair` | Leaves room for more than chunks | Suggests that it can fix a whole world |
 
-The id is part of the settings key, route URLs and storage paths, so it has to be final before the
+The id is part of the settings key, route URLs and storage paths, so it must not change after the
 first release. Tables are prefixed `chunk_manager_`.
 
 ## 2. Decisions
@@ -80,8 +78,8 @@ Server tab                    ├ inspect.rs   verdicts and evidence
 Inspect / scan / preview      ├ logs/        patterns, attribution, grouping
                               ├ anvil/       region header, payload, NBT      Wings API
                               ├ worlds.rs    world and layout discovery       ├ files/list, stat
-                              ├ jobs.rs      log monitor, scans  ──────────►  ├ files/lines (logs)
-                              ├ node.rs      all Wings calls                  ├ files/fingerprints
+                              ├ monitor.rs, scan.rs              ──────────►  ├ files/fingerprints
+                              ├ node.rs      all Wings calls                  │
                               └ PostgreSQL   problems, scans                  └ download/file (Range)
 ```
 
@@ -91,6 +89,7 @@ Inspect / scan / preview      ├ logs/        patterns, attribution, grouping
 is wrong for raw data. All binary reads use `/download/file` with a signed, single-use
 `file-download` token, as the panel's own downloads do. It returns raw bytes and supports `Range`,
 so listing 1,024 chunks costs one 8 KiB read, and inspecting one chunk costs 8 KiB plus that chunk.
+Logs are read the same way, by their position in bytes.
 
 **Following Server Experiments.** Same crate layout, `/api/admin/extensions/<id>` nesting,
 middleware gate, runtime `sqlx` queries, `heartbeat` column for lost jobs, settings card, and
@@ -174,9 +173,9 @@ numbers and a discovered folder, never from text sent by the browser.
 | `crash-reports/*.txt` | New files |
 | `debug/chunk-*.txt` | New files. Recent versions write one per chunk read or write error, with level, dimension, position and trace |
 
-Monitoring is off until a superuser enables it for a server. The position consists of file, size,
-first line and line number, so rotation and truncation are noticed and no line is counted twice.
-Each round has a limit on lines, and says so if it falls behind.
+Monitoring is off until a superuser enables it for a server. The position consists of the offset in
+bytes, the size, and a hash of the first bytes, so rotation and truncation are noticed and no line is
+counted twice. Each round reads up to 8 MiB, and says so if it falls behind.
 
 ### 7.2 Patterns
 
@@ -250,8 +249,9 @@ entities, and last save. If the data cannot be decoded, it says that these are u
 |---|---|---|
 | `server_uuid` | uuid, primary key | Deleted with the server |
 | `monitoring` | boolean | Default false |
-| `worlds` | jsonb | Extra world folders and chosen layouts |
-| `cursor` | jsonb | Log position |
+| `import_requested` | boolean | Older logs still have to be read |
+| `extra_worlds` | jsonb | World folders that a superuser added |
+| `cursor` | jsonb | How far the logs were read |
 | `last_run`, `last_error` | timestamp, text | Shown in the interface |
 
 `chunk_manager_signatures`: `uuid`, `hash` (unique), `family`, `title`, `sample` (first trace, up to
@@ -285,11 +285,13 @@ Under `/api/admin/extensions/dev.hungernet.chunkmanager`:
 | Method and path | Purpose |
 |---|---|
 | `GET`, `PUT /settings` | Settings card |
+| `GET /servers` | Servers that are monitored or have problems |
 | `GET /servers/{server}` | Worlds, dimensions, layouts, monitoring state |
 | `PUT /servers/{server}` | Enable monitoring, add worlds |
 | `POST /servers/{server}/import` | Read older logs |
 | `GET /problems` | Filters: server, world, dimension, family, verdict, state, coordinates, text |
-| `GET`, `PATCH /problems/{problem}` | Details; change state |
+| `PATCH /problems` | Change the state of several problems |
+| `GET /problems/{problem}` | Details |
 | `GET /problems/{problem}/report` | Issue report as Markdown |
 | `GET /servers/{server}/chunk` | Inspect: world, dimension, x, z |
 | `POST /servers/{server}/scans`, `GET`, `DELETE /scans/{scan}` | Start, follow, cancel |
@@ -433,15 +435,11 @@ operation as "returned after repair".
 
 | Point | Needed for | Plan |
 |---|---|---|
-| Final name | First release | [§1](#1-name) |
 | Reading private backups back | Release 2 | The storage API can store, list and remove, but not read. The filesystem driver exposes its directory; S3 needs a direct request with the panel's credentials |
 | S3 privacy | Release 2 | `privatedata/` is only private on S3 if the bucket policy says so. Show a warning, or keep the volume copy only |
-| Decompression crates | Release 1 | Zlib and LZ4 are not workspace dependencies of the panel. Confirm that an extension can add its own |
-| Raw reads from the panel | Release 1 | Confirm on a real node that the panel can use `/download/file` with `Range` |
-| 1.7.10 and older | Release 1 | Fixture or real world needed |
+| 1.7.10 and older | First stable release | The format is supported by design, but no file from such a version was available. Fixture or real world needed |
+| Real modded server | First stable release | Try release 1 on a copy of a real server, see [§12](#12-test-plan) |
 | Chunk from an existing server backup | Later | Taking one chunk from a normal panel backup would beat regenerating it |
-
-The three points for release 1 are settled first, before any interface is built.
 
 **Release workflow.** With the workflow from Server Experiments, every push to `main` publishes a
 release while `version.yaml` has `run: true`. It stays `false` until release 1 meets
@@ -454,3 +452,12 @@ release while `version.yaml` has `run: true`. It stays `false` until release 1 m
 | 2026-12-22 | Panel, Wings, extension docs, both reference extensions and Minecraft's region code read | This plan |
 | 2026-12-22 | Header-only deletion on a synthetic region file, checked with the region code of 26.4.1 | Pass |
 | 2026-12-22 | Message and format search in twelve server jars | [§5](#5-version-support), [§7.2](#72-patterns); 1.7.10 not available |
+| 2026-12-22 | Name chosen: Chunk Manager | [§1](#1-name) |
+| 2026-12-22 | Release 1 built with panel 1.2.11 | Compiles without warnings; the panel's own check accepts the package. An extension can add its own crates |
+| 2026-12-22 | Unit tests | 48 pass, including damaged input |
+| 2026-12-22 | Files written by the region code of Minecraft 26.4.1: Gzip, Zlib, uncompressed, LZ4, external, rewritten and deleted chunks | 2,419 chunks in both counts, no false alarm |
+| 2026-12-22 | Every feature on panel and Wings 1.2.11 with a generated server, stopped and running. Reads use `/download/file` with `Range` | Pass. Volume fingerprints unchanged on the stopped server |
+| 2026-12-22 | Log following: unfinished traces, rotation, replaced, missing and empty logs, older logs read twice | Nothing lost or counted twice |
+| 2026-12-22 | 15 routes as nobody, administrator with every permission, API key, and impersonating session | All refused |
+| 2026-12-22 | Load of a thorough scan, 30,721 small chunks in 31 files, debug builds on one machine | Panel answers in 6 ms (median) as when idle, 95th percentile 7 to 16 ms; 0.8 cores for the panel and 1.0 for Wings with 4 reads at a time, 0.4 and 0.6 with 1 |
+| Open | A copy of a real modded server, files from 1.7.10 and older, a node over a real network | Needed before `run: true` |

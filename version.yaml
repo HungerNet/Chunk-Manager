@@ -1,0 +1,10 @@
+run: false
+version: '1.0-alpha.0'
+description: |
+  **New**
+  - Finds errors about chunks in the logs of monitored servers, and groups them by cause
+  - Tells suspected corruption apart from failed generation, mod errors, and chunks that were never saved
+  - Inspect any chunk by its chunk or block coordinates
+  - Scan the region files of a dimension for damage
+  - Preview what deleting chunks would touch, without deleting anything
+  - Issue reports for mod authors, without private details

@@ -1,0 +1,155 @@
+name: Versioned Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install yq
+        run: |
+          curl -sL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 \
+            -o /usr/local/bin/yq
+          chmod +x /usr/local/bin/yq
+
+      - name: Read release setting
+        run: |
+          echo "RUN=$(yq '.run' version.yaml)" >> "$GITHUB_ENV"
+
+      - name: Bump build version
+        if: ${{ env.RUN == 'true' }}
+        run: |
+          CURRENT_VERSION="$(yq -r '.version' version.yaml)"
+          if [[ "$CURRENT_VERSION" =~ ^(.*\.)([0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}$((10#${BASH_REMATCH[2]} + 1))"
+          else
+            echo "::error::Version '$CURRENT_VERSION' must end with a numeric build suffix."
+            exit 1
+          fi
+
+          VERSION="$VERSION" yq -i '.version = strenv(VERSION)' version.yaml
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "DESC<<EOF" >> $GITHUB_ENV
+          yq '.description' version.yaml >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: Stop if run=false
+        if: ${{ env.RUN == 'false' }}
+        run: echo "run=false → skipping release."
+
+      - name: Set up Python 3.11
+        if: ${{ env.RUN == 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install TOML writer
+        if: ${{ env.RUN == 'true' }}
+        run: python -m pip install --disable-pip-version-check tomli-w
+
+      - name: Build Calagopus extension archive
+        if: ${{ env.RUN == 'true' }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import tomllib
+          import tomli_w
+          import zipfile
+          from pathlib import Path
+
+          release_version = os.environ["VERSION"]
+          short_prerelease = re.fullmatch(r"(\d+)\.(\d+)-([0-9A-Za-z.-]+)", release_version)
+          full_semver = re.fullmatch(
+            r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+            release_version,
+          )
+          if short_prerelease:
+            cargo_version = (
+              f"{short_prerelease.group(1)}.{short_prerelease.group(2)}.0-"
+              f"{short_prerelease.group(3)}"
+            )
+          elif full_semver:
+            cargo_version = release_version
+          else:
+            raise SystemExit(
+              f"Version {release_version!r} cannot be represented as a Cargo semver."
+            )
+
+          cargo_manifest = Path("backend/Cargo.toml")
+          cargo_data = tomllib.loads(cargo_manifest.read_text())
+          cargo_data["package"]["version"] = cargo_version
+          cargo_manifest.write_text(tomli_w.dumps(cargo_data))
+
+          archive_path = Path("dist") / f"chunk-manager-{release_version}.c7s.zip"
+          archive_path.parent.mkdir(parents=True, exist_ok=True)
+          excluded_parts = {".git", "node_modules", "target", "dist"}
+          with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.write("Metadata.toml", "Metadata.toml")
+            archive.write("LICENSE", "LICENSE")
+            for directory in (Path("backend"), Path("frontend"), Path("migrations")):
+              archive.writestr(f"{directory.as_posix()}/", "")
+              for path in sorted(directory.rglob("*")):
+                if excluded_parts.intersection(path.parts):
+                  continue
+                arcname = path.as_posix()
+                if path.is_dir():
+                  archive.writestr(f"{arcname}/", "")
+                elif path.is_file():
+                  archive.write(path, arcname)
+
+          required_entries = {
+            "Metadata.toml",
+            "LICENSE",
+            "backend/",
+            "backend/Cargo.toml",
+            "backend/src/",
+            "backend/src/lib.rs",
+            "frontend/",
+            "frontend/package.json",
+            "frontend/src/",
+            "frontend/src/index.tsx",
+            "migrations/",
+          }
+          with zipfile.ZipFile(archive_path) as archive:
+            missing = required_entries.difference(archive.namelist())
+            for migration in Path("migrations").iterdir():
+              missing |= {
+                f"{migration.as_posix()}/{name}" for name in ("up.sql", "down.sql")
+              }.difference(archive.namelist())
+          if missing:
+            raise SystemExit(f"Extension archive is missing required paths: {sorted(missing)}")
+
+          print(f"Created {archive_path} with Cargo version {cargo_version}.")
+
+      - name: Commit version bump
+        if: ${{ env.RUN == 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.yaml
+          git commit -m "chore: bump version to $VERSION"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          echo "RELEASE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Create GitHub Release
+        if: ${{ env.RUN == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          target_commitish: ${{ env.RELEASE_COMMIT }}
+          name: ${{ env.VERSION }}
+          body: ${{ env.DESC }}
+          files: |
+            dist/*.c7s.zip
+          fail_on_unmatched_files: true

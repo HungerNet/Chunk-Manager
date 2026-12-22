@@ -1,0 +1,7 @@
+{
+  "name": "dev_hungernet_chunkmanager",
+  "private": true,
+  "dependencies": {
+    "shared": "workspace:*"
+  }
+}
