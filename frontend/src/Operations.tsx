@@ -48,6 +48,8 @@ const steps: Record<Operation['step'], string> = {
 };
 
 const MAX_LINKS = 12;
+/** The backup and the original on the server, and the backup in the panel. */
+const COPIES = 3;
 
 type Action = 'restore' | 'undo' | 'keep' | 'delete-backup';
 
@@ -167,7 +169,7 @@ const decisions: Record<
     title: 'Delete the backup',
     phrase: 'delete backup',
     label: 'Delete backup',
-    text: 'Both copies are deleted, on the server and in the panel. These chunks cannot be restored afterwards.',
+    text: 'Every copy is deleted, on the server and in the panel. These chunks cannot be restored afterwards.',
     success: 'Backup deleted.',
   },
 };
@@ -289,7 +291,7 @@ function OperationRow({
         )}
         {operation.has_backup && (
           <Button size='xs' variant='subtle' color='red' onClick={() => onAct('delete-backup')}>
-            Delete backup ({bytesToString(size * 2)})
+            Delete backup ({bytesToString(size * COPIES)})
           </Button>
         )}
       </Group>

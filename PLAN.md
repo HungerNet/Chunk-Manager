@@ -466,4 +466,9 @@ release while `version.yaml` has `run: true`. It stays `false` until release 1 m
 | 2026-12-22 | Log following: unfinished traces, rotation, replaced, missing and empty logs, older logs read twice | Nothing lost or counted twice |
 | 2026-12-22 | 15 routes as nobody, administrator with every permission, API key, and impersonating session | All refused |
 | 2026-12-22 | Load of a thorough scan, 30,721 small chunks in 31 files, debug builds on one machine | Panel answers in 6 ms (median) as when idle, 95th percentile 7 to 16 ms; 0.8 cores for the panel and 1.0 for Wings with 4 reads at a time, 0.4 and 0.6 with 1 |
+| 2026-12-22 | Release 2 built: deletion, backup, restore | 57 unit tests pass |
+| 2026-12-22 | Deleted 64 of 2,419 chunks, 4 of them external, then Minecraft 26.4.1's region code read the rest, generated 5 new ones, and read everything again after a partial and a full restore | Every chunk as expected |
+| 2026-12-22 | Every request of a deletion failed once, before and after it took effect; the node gone for good from every step of the swap on; the panel killed at every step | World always as before or finished. Server locked whenever a decision was needed, and undoing restored every file |
+| 2026-12-22 | Damaged and missing copies, region file missing, server suspended before, running server, links, full disk, four deletions at once, foreign change before an undo | As designed |
+| 2026-12-22 | 22 routes as the same five callers | All refused |
 | Open | A copy of a real modded server, files from 1.7.10 and older, a node over a real network | Needed before `run: true` |
