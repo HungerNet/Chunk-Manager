@@ -1,5 +1,5 @@
 run: true
-version: '1.0-alpha.2'
+version: '1.0-alpha.3'
 description: |
   **New**
   - Chunks can be restored after an interrupted change was kept as it was
