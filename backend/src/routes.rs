@@ -917,7 +917,7 @@ async fn plan_restore(
     source: &Operation,
     chunks: &[ChunkPos],
 ) -> Result<(Server, plan::Restore), ApiResponse> {
-    if source.status != OperationStatus::Done || !source.has_backup() {
+    if !source.is_restorable() {
         return Err(
             invalid("This operation has no backup that can be restored.")
                 .with_status(StatusCode::CONFLICT),

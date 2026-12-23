@@ -2,8 +2,10 @@ run: true
 version: '1.0-alpha.2'
 description: |
   **New**
-  - Follow deleted chunks until Minecraft has generated them again, and see whether the error came back
-  - Links to the same chunk on a copy of the server, if Server Experiments is installed
+  - Chunks can be restored after an interrupted change was kept as it was
+  - Ready for panel 1.3
 
   **Improved**
-  - The list of changes tells errors that came back apart from new ones
+  - Each server has its own example of an error, so an issue report never shows a line from another server
+  - Logs with a flood of errors and repairs of large region files need far less memory
+  - Files can be read right after a node was restarted

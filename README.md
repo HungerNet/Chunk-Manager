@@ -27,7 +27,7 @@ The server has to be offline. A deletion takes these steps:
 5. **Change.** Only the entries of the chosen chunks are cleared. All other chunks are proven to be unchanged before the new file takes the place of the old one. Region files are never deleted.
 6. **Check.** The result is compared once more.
 
-If a step fails, every file is put back and the server is unlocked. If that is not possible, for example because the panel was stopped or the node went down, the server stays locked and the change is marked with "Needs a decision". You can then undo it, or keep the files as they are.
+If a step fails, every file is put back and the server is unlocked. If that is not possible, for example because the panel was stopped or the node went down, the server stays locked and the change is marked with "Needs a decision". You can then undo it, or keep the files as they are and restore chunks from the backup later.
 
 **Backups** stay until a superuser deletes them, and use disk space on the server and in the panel until then. If a chunk was generated again in the meantime, restoring it replaces the newer version. That needs its own confirmation, and the newer version is backed up first.
 

@@ -6,7 +6,7 @@ use crate::{
         region::{Fault, HEADER, Header, SLOTS},
     },
     inspect::{StoredChunk, examine, payload, read_chunk},
-    logs::classify::Family,
+    logs::{classify::Family, trace::Signature},
     node::{Files, display_error},
     settings::{self, ChunkManagerSettings},
     store::{self, Hit, MAX_FINDINGS, Scan, ScanFinding, ScanProgress, ScanStatus, ServerRow, now},
@@ -20,7 +20,7 @@ use shared::{
     models::{ByUuid, server::Server},
     response::extract_readable_message,
 };
-use std::panic::AssertUnwindSafe;
+use std::{panic::AssertUnwindSafe, sync::Arc};
 
 /// Files up to this size are read at once for a thorough scan, larger ones chunk by chunk.
 const MAX_WHOLE_FILE: u64 = 64 * 1024 * 1024;
@@ -206,11 +206,14 @@ fn to_hit(scan: &Scan, chunk: ChunkPos, fault: &Fault, stored: &StoredChunk) -> 
         dimension: Some(scan.dimension),
         chunk,
         family: Family::Scan,
-        hash: hex::encode(&hash[..16]),
-        title: fault.title().into(),
-        suspects: Vec::new(),
-        sample: format!("Found by a scan in {}: {fault}.", stored.file),
-        times: vec![now()],
+        signature: Arc::new(Signature {
+            hash: hex::encode(&hash[..16]),
+            title: fault.title().into(),
+            suspects: Vec::new(),
+            has_trace: false,
+        }),
+        sample: format!("Found by a scan in {}: {fault}.", stored.file).into(),
+        times: vec![(now(), 1)],
         is_approximate: false,
     }
 }

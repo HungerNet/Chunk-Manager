@@ -1,15 +1,17 @@
 //! Follows the logs of servers and turns errors about chunks into problems.
 
 use crate::{
+    anvil::coords::ChunkPos,
     inspect,
     logs::{
-        classify::{Finding, classify, classify_report},
+        classify::{Family, Finding, Place, classify, classify_report},
         entry::{Entry, Level, Splitter},
+        trace::Signature,
     },
     node::Files,
     repair::operation::Operation,
     settings,
-    store::{self, Cursor, Hit, Problem, ServerRow, now},
+    store::{self, Cursor, Hit, MAX_PROBLEMS, MAX_SAMPLE, Problem, ServerRow, now},
     worlds,
 };
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -25,7 +27,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
     panic::AssertUnwindSafe,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 const TICK: std::time::Duration = std::time::Duration::from_secs(5);
@@ -49,6 +51,10 @@ const MAX_REPORT: u64 = 2 * 1024 * 1024;
 /// Longest time between an error in the log and its report.
 const SAME_EVENT: Duration = Duration::minutes(2);
 const INSPECTIONS_PER_ROUND: i64 = 10;
+/// Text kept of the errors in one log. A packed log can hold far more of it than its size tells.
+const MAX_TEXT: usize = 16 * 1024 * 1024;
+/// Different times kept of the errors in one log. More of them are counted at the last one.
+const MAX_TIMES: usize = 100_000;
 
 macro_rules! pattern {
     ($name:ident, $pattern:expr) => {
@@ -63,17 +69,29 @@ pattern!(LOADER, r"with ((?:Fabric|Quilt) Loader [\w.+\-]+)");
 pattern!(FORGE, r"--fml\.(neoForge|forge)Version, ([\w.\-]+)");
 pattern!(BUKKIT, r"This server is running (\S+) version (\S+)");
 
-/// Something found in a log, `elapsed` seconds after its first entry.
+/// The same error in the same chunks. Each time comes with how often it happened then, in seconds
+/// after the first entry of the log.
 struct Found {
-    finding: Finding,
-    sample: String,
-    elapsed: i64,
+    family: Family,
+    place: Place,
+    chunks: Vec<ChunkPos>,
+    signature: Arc<Signature>,
+    sample: Arc<str>,
+    times: Vec<(i64, u64)>,
 }
 
-/// Collects findings from entries in the order they were written.
+/// Collects findings from entries in the order they were written. However long a log is, only a
+/// limited amount is kept of it.
 #[derive(Default)]
 struct Collector {
     found: Vec<Found>,
+    /// Where to find what is known, by place, chunks, and signature.
+    positions: HashMap<(Place, Vec<ChunkPos>, String), usize>,
+    /// One example of each error.
+    signatures: HashMap<String, (Arc<Signature>, Arc<str>)>,
+    text: usize,
+    times: usize,
+    is_full: bool,
     last_time: Option<NaiveTime>,
     /// Seconds between the first entry and the last one so far.
     elapsed: i64,
@@ -98,14 +116,65 @@ impl Collector {
         }
 
         if let Some(finding) = classify(entry) {
-            self.found.push(Found {
-                finding,
-                sample: entry.text.clone(),
-                elapsed: self.elapsed,
-            });
+            self.keep(finding, &entry.text);
         } else if entry.level == Level::Other {
             self.read_versions(entry.message());
         }
+    }
+
+    fn keep(&mut self, finding: Finding, text: &str) {
+        let Finding {
+            family,
+            place,
+            chunks,
+            signature,
+        } = finding;
+        let key = (place, chunks, signature.hash.clone());
+        if let Some(&position) = self.positions.get(&key) {
+            let times = &mut self.found[position].times;
+            match times.last_mut() {
+                Some((time, count)) if *time == self.elapsed || self.times >= MAX_TIMES => {
+                    *time = self.elapsed;
+                    *count += 1;
+                }
+                _ => {
+                    times.push((self.elapsed, 1));
+                    self.times += 1;
+                }
+            }
+            return;
+        }
+
+        let known = self.signatures.get(&signature.hash).cloned();
+        let sample = &text[..text.floor_char_boundary(MAX_SAMPLE)];
+        let mut needed = match &key.0 {
+            Place::World(name) => name.len(),
+            _ => 0,
+        };
+        if known.is_none() {
+            needed += sample.len() + signature.suspects.iter().map(String::len).sum::<usize>();
+        }
+        if self.found.len() >= MAX_PROBLEMS || self.text + needed > MAX_TEXT {
+            self.is_full = true;
+            return;
+        }
+        self.text += needed;
+        self.times += 1;
+
+        let (signature, sample) = known.unwrap_or_else(|| {
+            let new = (Arc::new(signature), Arc::from(sample));
+            self.signatures.insert(key.2.clone(), new.clone());
+            new
+        });
+        self.positions.insert(key.clone(), self.found.len());
+        self.found.push(Found {
+            family,
+            place: key.0,
+            chunks: key.1,
+            signature,
+            sample,
+            times: vec![(self.elapsed, 1)],
+        });
     }
 
     fn read_versions(&mut self, message: &str) {
@@ -129,16 +198,17 @@ impl Collector {
     ///
     /// Log lines have no date and no time zone, so times are counted back from there.
     fn into_hits(self, end: NaiveDateTime, worlds: &[String], is_approximate: bool) -> Vec<Hit> {
+        if self.is_full {
+            tracing::warn!("a log has more different errors about chunks than are kept");
+        }
         let mut hits = Vec::new();
         for found in self.found {
-            let time = end - Duration::seconds(self.elapsed - found.elapsed);
-            hits.extend(to_hits(
-                &found.finding,
-                &found.sample,
-                time,
-                worlds,
-                is_approximate,
-            ));
+            let times = found
+                .times
+                .iter()
+                .map(|&(elapsed, count)| (end - Duration::seconds(self.elapsed - elapsed), count))
+                .collect();
+            hits.extend(to_hits(found, times, worlds, is_approximate));
         }
 
         hits
@@ -146,29 +216,26 @@ impl Collector {
 }
 
 fn to_hits(
-    finding: &Finding,
-    sample: &str,
-    time: NaiveDateTime,
+    found: Found,
+    times: Vec<(NaiveDateTime, u64)>,
     worlds: &[String],
     is_approximate: bool,
 ) -> Vec<Hit> {
-    let Some((world, dimension)) = worlds::resolve(&finding.place, worlds) else {
+    let Some((world, dimension)) = worlds::resolve(&found.place, worlds) else {
         return Vec::new();
     };
 
-    finding
+    found
         .chunks
         .iter()
         .map(|&chunk| Hit {
             world: world.clone(),
             dimension,
             chunk,
-            family: finding.family,
-            hash: finding.signature.hash.clone(),
-            title: finding.signature.title.clone(),
-            suspects: finding.signature.suspects.clone(),
-            sample: sample.to_string(),
-            times: vec![time],
+            family: found.family,
+            signature: found.signature.clone(),
+            sample: found.sample.clone(),
+            times: times.clone(),
             is_approximate,
         })
         .collect()
@@ -180,23 +247,39 @@ fn to_hits(
 fn merge_reports(hits: &mut Vec<Hit>, reports: Vec<Hit>) {
     for report in reports {
         let mut is_known = false;
+        let mut split = Vec::new();
         for hit in hits.iter_mut() {
+            if hit.chunk != report.chunk || hit.signature.hash != report.signature.hash {
+                continue;
+            }
             // The time zone of older logs is unknown, so their times cannot be compared.
-            let is_same_time = hit.is_approximate
-                || hit
-                    .times
-                    .iter()
-                    .zip(&report.times)
-                    .any(|(a, b)| (*a - *b).abs() <= SAME_EVENT);
-            if hit.chunk != report.chunk || hit.hash != report.hash || !is_same_time {
+            let is_same_event = |(time, _): &(NaiveDateTime, u64)| {
+                hit.is_approximate
+                    || report
+                        .times
+                        .iter()
+                        .any(|(other, _)| (*time - *other).abs() <= SAME_EVENT)
+            };
+            let (same, others): (Vec<_>, Vec<_>) =
+                hit.times.iter().partition(|time| is_same_event(time));
+            if same.is_empty() {
                 continue;
             }
             if hit.dimension.is_none() && report.dimension.is_some() {
+                // The same error at other times may have been in another dimension.
+                if !others.is_empty() {
+                    split.push(Hit {
+                        times: others,
+                        ..hit.clone()
+                    });
+                }
+                hit.times = same;
                 hit.world = report.world.clone();
                 hit.dimension = report.dimension;
             }
             is_known |= report.dimension.is_none() || hit.dimension == report.dimension;
         }
+        hits.extend(split);
         if !is_known {
             hits.push(report);
         }
@@ -212,7 +295,7 @@ fn group(hits: Vec<Hit>) -> Vec<Hit> {
             hit.world.clone(),
             hit.dimension,
             hit.chunk,
-            hit.hash.clone(),
+            hit.signature.hash.clone(),
         );
         match positions.get(&key) {
             Some(&position) => {
@@ -479,7 +562,9 @@ async fn read_reports(
         if let Some(bytes) = files.read_small(&path, MAX_REPORT).await? {
             let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
             if let Some(finding) = classify_report(&text) {
-                hits.extend(to_hits(&finding, &text, modified, worlds, false));
+                let mut collector = Collector::default();
+                collector.keep(finding, &text);
+                hits.extend(collector.into_hits(modified, worlds, false));
             }
         }
     }
@@ -687,8 +772,8 @@ mod tests {
         assert_eq!(
             hits[0].times,
             [
-                "2026-12-22T04:59:58".parse().unwrap(),
-                "2026-12-22T05:00:08".parse().unwrap()
+                ("2026-12-22T04:59:58".parse().unwrap(), 1),
+                ("2026-12-22T05:00:08".parse().unwrap(), 1)
             ]
         );
         assert_eq!(hits[0].world.as_deref(), Some("world"));
@@ -736,13 +821,9 @@ mod tests {
                 .into_hits(end(), &worlds(), false)
         };
         let from_report = || {
-            to_hits(
-                &classify_report(&report).unwrap(),
-                &report,
-                end(),
-                &worlds(),
-                false,
-            )
+            let mut collector = Collector::default();
+            collector.keep(classify_report(&report).unwrap(), &report);
+            collector.into_hits(end(), &worlds(), false)
         };
 
         let mut hits = from_log(&log);
@@ -753,5 +834,67 @@ mod tests {
         let mut hits = from_log(&log.replace("1,2", "3,4"));
         merge_reports(&mut hits, from_report());
         assert_eq!(hits.len(), 2);
+
+        // An hour earlier, it can have been another dimension.
+        let twice = format!("{}{log}", log.replace("[12:", "[11:"));
+        let mut hits = from_log(&twice);
+        merge_reports(&mut hits, from_report());
+        let mut places: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.dimension, hit.times.len()))
+            .collect();
+        places.sort_by_key(|(dimension, _)| dimension.is_some());
+        assert_eq!(places, [(None, 1), (Some(Dimension::Nether), 1)]);
+    }
+
+    #[test]
+    fn keeps_little_of_a_flood() {
+        let error = "[12:00:00] [Server thread/ERROR]: Failed to load chunk 1,2\n";
+        let collector = unpack_archive(&gzip(error.repeat(50_000).as_bytes()), None).unwrap();
+        assert_eq!(collector.found.len(), 1);
+        assert_eq!(collector.found[0].times, [(0, 50_000)]);
+
+        // One error every second.
+        let mut log = String::new();
+        let count = MAX_TIMES + 500;
+        for second in 0..count {
+            let (hour, minute) = (second / 3600 % 24, second / 60 % 60);
+            log += &error.replace(
+                "12:00:00",
+                &format!("{hour:02}:{minute:02}:{:02}", second % 60),
+            );
+        }
+        let collector = unpack_archive(&gzip(log.as_bytes()), None).unwrap();
+        let times = &collector.found[0].times;
+        assert_eq!(times.len(), MAX_TIMES);
+        assert_eq!(
+            times.iter().map(|(_, count)| count).sum::<u64>(),
+            count as u64
+        );
+        assert_eq!(times.last().unwrap().0, count as i64 - 1);
+
+        // A different chunk every time.
+        let log: String = (0..MAX_PROBLEMS + 100)
+            .map(|x| error.replace("1,2", &format!("{x},2")))
+            .collect();
+        let collector = unpack_archive(&gzip(log.as_bytes()), None).unwrap();
+        assert_eq!(collector.found.len(), MAX_PROBLEMS);
+        assert_eq!(collector.signatures.len(), 1);
+
+        // A different error every time, each with a long trace.
+        let log: String = (0..MAX_PROBLEMS as u32)
+            .map(|index| {
+                let name: String = (0..4)
+                    .map(|place| char::from(b'a' + (index >> (4 * place) & 15) as u8))
+                    .collect();
+                let trace = format!("\tat a.b.{name}.d(C.java:1)\n").repeat(400);
+                format!("{error}java.lang.Error: x\n{trace}")
+            })
+            .collect();
+        let collector = unpack_archive(&gzip(log.as_bytes()), None).unwrap();
+        assert!(collector.is_full);
+        assert!(collector.found.len() > 100);
+        let kept: usize = collector.found.iter().map(|found| found.sample.len()).sum();
+        assert!(kept <= MAX_TEXT, "{kept}");
     }
 }

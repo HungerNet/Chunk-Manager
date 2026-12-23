@@ -36,6 +36,7 @@ const statuses: Record<Operation['status'], { label: string; color: string }> = 
   running: { label: 'Running', color: 'blue' },
   done: { label: 'Done', color: 'green' },
   failed: { label: 'Failed', color: 'red' },
+  kept: { label: 'Kept as it was', color: 'gray' },
   interrupted: { label: 'Needs a decision', color: 'orange' },
   rolled_back: { label: 'Undone', color: 'gray' },
 };
@@ -162,7 +163,7 @@ const decisions: Record<Decision, { title: string; phrase: string; label: string
     title: 'Keep the files as they are',
     phrase: 'keep',
     label: 'Keep',
-    text: 'No file is changed, and the server can be started again. Some files may have been changed already and others not.',
+    text: 'No file is changed, and the server can be started again. Some files may have been changed already and others not. If the backup is complete, the chunks can still be restored later.',
     success: 'Unlocking the server.',
   },
   'delete-backup': {
@@ -267,7 +268,7 @@ function OperationRow({
         </div>
       )}
       {operation.error && (
-        <Text size='sm' c={status === 'interrupted' ? 'orange' : 'red'}>
+        <Text size='sm' c={status === 'interrupted' ? 'orange' : status === 'kept' ? 'dimmed' : 'red'}>
           {operation.error}
         </Text>
       )}

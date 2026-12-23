@@ -2,7 +2,7 @@
 
 use super::{
     backup,
-    operation::{Edit, Operation, OperationFile},
+    operation::{Edit, Operation, OperationFile, OperationStatus},
     writer::{Area, Writer},
 };
 use crate::{
@@ -21,7 +21,8 @@ use shared::models::server::Server;
 use std::collections::{BTreeMap, BTreeSet};
 use wings_api::ServerState;
 
-/// Largest file that is changed. The panel holds one of them in memory at a time.
+/// Largest file that is changed. At most two versions of one are in memory at the same time, see
+/// `run.rs`.
 pub const MAX_FILE: u64 = 256 * 1024 * 1024;
 const PARALLEL_CHUNKS: usize = 4;
 const CONTAINER_ROOT: &str = "/home/container/";
@@ -264,6 +265,7 @@ pub async fn restore(
 
     let mut slots: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut external = Vec::new();
+    let mut lost = BTreeSet::new();
     let mut loaded: Option<(usize, Vec<u8>)> = None;
     let backed_up = |path: &str| {
         source
@@ -286,7 +288,13 @@ pub async fn restore(
         .collect();
     parts.sort_by(|(a, ..), (b, ..)| a.cmp(b));
     for (path, chunk, part) in parts {
+        // An interruption between moving a file away and putting its new version into place leaves
+        // nothing behind, so all of it has to come back and not only these chunks.
+        let is_lost = source.status == OperationStatus::Kept
+            && current.get(&path) == Some(&None)
+            && backed_up(&path).is_some();
         let old = match backed_up(&path) {
+            _ if is_lost => None,
             None => None,
             Some(index) => {
                 if loaded.as_ref().is_none_or(|(known, _)| *known != index) {
@@ -306,12 +314,14 @@ pub async fn restore(
                 }
             }
         };
-        if old.is_some() || part.entry.is_some() {
+        if is_lost {
+            lost.insert(path);
+        } else if old.is_some() || part.entry.is_some() {
             slots.entry(path).or_default().insert(chunk.slot());
         }
 
         let own = external_path(&source.folder, part.storage, chunk);
-        if old.is_some_and(|old| old.is_external) && backed_up(&own).is_some() {
+        if (is_lost || old.is_some_and(|old| old.is_external)) && backed_up(&own).is_some() {
             external.push((own, Edit::RestoreFile));
         } else if files.stat_one(&own).await?.is_some() {
             external.push((own, Edit::MoveAway));
@@ -319,6 +329,7 @@ pub async fn restore(
     }
 
     let mut edits: Vec<(String, Edit)> = external;
+    edits.extend(lost.into_iter().map(|path| (path, Edit::RestoreFile)));
     edits.extend(slots.into_iter().map(|(path, slots)| {
         let slots = slots.into_iter().collect();
         (path, Edit::RestoreEntries { slots })

@@ -200,7 +200,7 @@ export interface Operation {
   dimension: Dimension;
   chunks: ChunkPosition[];
   files: { path: string; size: number }[];
-  status: 'running' | 'done' | 'failed' | 'interrupted' | 'rolled_back';
+  status: 'running' | 'done' | 'failed' | 'kept' | 'interrupted' | 'rolled_back';
   step: 'locking' | 'backing_up' | 'swapping' | 'verifying' | 'unlocking';
   files_done: number;
   error: string | null;

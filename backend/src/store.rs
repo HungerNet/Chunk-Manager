@@ -2,7 +2,10 @@
 
 use crate::{
     anvil::coords::ChunkPos,
-    logs::classify::{Dimension, Family},
+    logs::{
+        classify::{Dimension, Family},
+        trace::Signature,
+    },
     verdict::Verdict,
 };
 use chrono::{NaiveDate, NaiveDateTime, Utc};
@@ -10,12 +13,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shared::database::Database;
 use sqlx::types::Json;
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 /// Problems kept per server, so that a flood of errors cannot fill the database.
-const MAX_PROBLEMS: i64 = 5000;
-/// Characters kept of a stack trace.
-const MAX_SAMPLE: usize = 32 * 1024;
+pub const MAX_PROBLEMS: usize = 5000;
+/// Bytes kept of a stack trace.
+pub const MAX_SAMPLE: usize = 32 * 1024;
 pub const MAX_FINDINGS: usize = 500;
 
 pub fn now() -> NaiveDateTime {
@@ -161,11 +167,10 @@ pub struct Hit {
     pub dimension: Option<Dimension>,
     pub chunk: ChunkPos,
     pub family: Family,
-    pub hash: String,
-    pub title: String,
-    pub suspects: Vec<String>,
-    pub sample: String,
-    pub times: Vec<NaiveDateTime>,
+    pub signature: Arc<Signature>,
+    pub sample: Arc<str>,
+    /// Each time comes with how often it happened then.
+    pub times: Vec<(NaiveDateTime, u64)>,
     pub is_approximate: bool,
 }
 
@@ -190,32 +195,46 @@ pub async fn record(
     let mut transaction = database.write().begin().await?;
     let mut signatures: HashMap<&str, uuid::Uuid> = HashMap::new();
     for hit in hits {
-        let (Some(first), Some(last)) = (hit.times.iter().min(), hit.times.iter().max()) else {
+        let times = || hit.times.iter().map(|(time, _)| time);
+        let (Some(first), Some(last)) = (times().min(), times().max()) else {
             continue;
         };
-        let signature_uuid = match signatures.get(hit.hash.as_str()) {
+        let signature_uuid = match signatures.get(hit.signature.hash.as_str()) {
             Some(uuid) => *uuid,
             None => {
                 let uuid = sqlx::query_scalar(
-                    "INSERT INTO chunk_manager_signatures (hash, family, title, sample, suspects)
-                    VALUES ($1, $2, $3, $4, $5)
+                    "INSERT INTO chunk_manager_signatures (hash, family, suspects)
+                    VALUES ($1, $2, $3)
                     ON CONFLICT (hash) DO UPDATE SET hash = excluded.hash
                     RETURNING uuid",
                 )
-                .bind(&hit.hash)
+                .bind(&hit.signature.hash)
                 .bind(hit.family)
-                .bind(storable(&hit.title, 300))
-                .bind(storable(&hit.sample, MAX_SAMPLE))
-                .bind(Json(&hit.suspects))
+                .bind(Json(&hit.signature.suspects))
                 .fetch_one(&mut *transaction)
                 .await?;
-                signatures.insert(&hit.hash, uuid);
+                // Each server has its own example, because one can name its players.
+                sqlx::query(
+                    "INSERT INTO chunk_manager_samples AS known
+                        (server_uuid, signature_uuid, title, sample)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (server_uuid, signature_uuid) DO UPDATE
+                    SET title = excluded.title, sample = excluded.sample, is_foreign = false
+                    WHERE known.is_foreign",
+                )
+                .bind(server_uuid)
+                .bind(uuid)
+                .bind(storable(&hit.signature.title, 300))
+                .bind(storable(&hit.sample, MAX_SAMPLE))
+                .execute(&mut *transaction)
+                .await?;
+                signatures.insert(&hit.signature.hash, uuid);
                 uuid
             }
         };
         let mut daily: BTreeMap<NaiveDate, i64> = BTreeMap::new();
-        for time in &hit.times {
-            *daily.entry(time.date()).or_default() += 1;
+        for (time, count) in &hit.times {
+            *daily.entry(time.date()).or_default() += *count as i64;
         }
 
         // Older occurrences that an import finds do not reopen what was resolved since.
@@ -257,12 +276,12 @@ pub async fn record(
         .bind(hit.chunk.x)
         .bind(hit.chunk.z)
         .bind(signature_uuid)
-        .bind(hit.times.len() as i64)
+        .bind(daily.values().sum::<i64>())
         .bind(Json(daily))
         .bind(first)
         .bind(last)
         .bind(hit.is_approximate)
-        .bind(MAX_PROBLEMS)
+        .bind(MAX_PROBLEMS as i64)
         .execute(&mut *transaction)
         .await?;
     }
@@ -293,6 +312,8 @@ pub struct Problem {
     pub family: Family,
     pub title: String,
     pub sample: String,
+    /// Whether the title and the sample may come from another server.
+    pub is_foreign: bool,
     pub suspects: Json<Vec<String>>,
     /// Chunks of this server with the same error.
     pub signature_chunks: i64,
@@ -330,6 +351,9 @@ macro_rules! problems {
             " FROM chunk_manager_problems AS problems
             JOIN chunk_manager_signatures AS signatures
                 ON signatures.uuid = problems.signature_uuid
+            JOIN chunk_manager_samples AS samples
+                ON samples.server_uuid = problems.server_uuid
+                AND samples.signature_uuid = problems.signature_uuid
             JOIN servers ON servers.uuid = problems.server_uuid ",
             $rest
         )
@@ -352,7 +376,7 @@ macro_rules! filtered {
                     AND ($10::integer IS NULL
                         OR (problems.x >> 5 = $10 AND problems.z >> 5 = $11))
                     AND ($12::text IS NULL OR STRPOS(
-                        LOWER(CONCAT_WS(' ', signatures.title, servers.name,
+                        LOWER(CONCAT_WS(' ', samples.title, servers.name,
                             signatures.suspects::text)),
                         LOWER($12)
                     ) > 0) "
@@ -366,8 +390,8 @@ macro_rules! filtered {
 macro_rules! select_problems {
     ($macro:ident, $rest:literal) => {
         $macro!(
-            "problems.*, servers.name AS server_name, signatures.family, signatures.title,
-            signatures.sample, signatures.suspects,
+            "problems.*, servers.name AS server_name, signatures.family, samples.title,
+            samples.sample, samples.is_foreign, signatures.suspects,
             (SELECT COUNT(DISTINCT (other.dimension, other.x, other.z))
                 FROM chunk_manager_problems AS other
                 WHERE other.signature_uuid = problems.signature_uuid

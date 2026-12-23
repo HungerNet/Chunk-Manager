@@ -85,7 +85,7 @@ impl Dimension {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub enum Place {
     #[default]
     Unknown,

@@ -26,6 +26,8 @@ pub enum OperationStatus {
     Done,
     /// The world is as it was before, and the server is unlocked.
     Failed,
+    /// Left as it was by a superuser after it was interrupted, with only some files changed.
+    Kept,
     /// Nobody works on it, and the server is still locked until a superuser decides.
     Interrupted,
     /// Undone by a superuser after it was interrupted.
@@ -384,6 +386,13 @@ impl Operation {
             && self.files.iter().all(|file| file.is_prepared)
     }
 
+    /// Whether chunks can be put back from the backup. Files that were kept may be changed too.
+    pub fn is_restorable(&self) -> bool {
+        matches!(self.status, OperationStatus::Done | OperationStatus::Kept)
+            && self.has_backup()
+            && self.server_uuid.is_some()
+    }
+
     pub fn into_api(self) -> Value {
         // An operation that failed early may have left copies as well.
         let has_copies = self.backup_deleted.is_none()
@@ -392,8 +401,7 @@ impl Operation {
                 self.status,
                 OperationStatus::Running | OperationStatus::Interrupted
             );
-        let is_restorable =
-            self.status == OperationStatus::Done && self.has_backup() && self.server_uuid.is_some();
+        let is_restorable = self.is_restorable();
 
         json!({
             "uuid": self.uuid,

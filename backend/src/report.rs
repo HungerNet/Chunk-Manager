@@ -110,7 +110,16 @@ pub fn write(problem: &Problem, cursor: &Cursor, players: &[String]) -> String {
     if trace.len() > MAX_TRACE_LINES {
         sample.push_str(&format!("\n… {} more lines", trace.len() - MAX_TRACE_LINES));
     }
-    let sample = redact(&sample, players);
+    // Only the players of this server are known, so nothing may come from another one.
+    let (title, sample) = if problem.is_foreign {
+        (
+            describe(problem.family).to_string(),
+            "(left out, because it may come from another server. It is there once the error happens again)"
+                .to_string(),
+        )
+    } else {
+        (redact(&problem.title, players), redact(&sample, players))
+    };
     // A fence has to be longer than any inside of the text.
     let mut fence = "```".to_string();
     while sample.contains(&fence) {
@@ -150,7 +159,7 @@ pub fn write(problem: &Problem, cursor: &Cursor, players: &[String]) -> String {
         ));
     }
 
-    // The log is only kept once for all chunks with the same error.
+    // The log is only kept once for all chunks of a server with the same error.
     let caption = if problem.signature_chunks > 1 {
         "Example from the log, which can be about another chunk with this error:"
     } else {
@@ -161,7 +170,7 @@ pub fn write(problem: &Problem, cursor: &Cursor, players: &[String]) -> String {
     let _ = write!(
         report,
         "## {}\n\n{}\n\n{caption}\n\n{fence}\n{sample}\n{fence}\n",
-        redact(&problem.title, players),
+        title,
         lines.join("\n")
     );
     report

@@ -248,6 +248,7 @@ impl Files {
                     StatusCode::PAYLOAD_TOO_LARGE,
                 ));
             }
+            bytes.reserve_exact(part.size.saturating_sub(start) as usize);
             bytes.extend(&part.bytes);
             if bytes.len() as u64 >= part.size {
                 return Ok(bytes);
@@ -282,32 +283,6 @@ impl Files {
             return Err(anyhow::anyhow!("a read needs a length"));
         }
 
-        let now = Utc::now().timestamp();
-        let token = self
-            .node
-            .create_jwt(
-                &self.state.database,
-                &self.state.jwt,
-                &DownloadJwt {
-                    base: BasePayload {
-                        scope: "file-download".into(),
-                        issuer: "panel".into(),
-                        subject: None,
-                        audience: Vec::new(),
-                        expiration_time: Some(now + 300),
-                        not_before: None,
-                        issued_at: Some(now - CLOCK_SKEW),
-                        jwt_id: uuid::Uuid::new_v4().to_string().into(),
-                    },
-                    file_path: format!("/{}", path.trim_start_matches('/')),
-                    ignored_files: &[],
-                    server_uuid: self.server_uuid,
-                    unique_id: uuid::Uuid::new_v4(),
-                    file_name: None,
-                },
-            )
-            .await?;
-
         let failed = |detail: String| {
             tracing::warn!(server = %self.server_uuid, "failed to read {path}: {detail}");
             display_error(
@@ -315,18 +290,49 @@ impl Files {
                 StatusCode::BAD_GATEWAY,
             )
         };
-        let mut response = self
-            .client
-            .request_raw(Method::GET, format!("/download/file?token={token}"))
-            .header(
-                header::RANGE,
-                format!("bytes={start}-{}", start.saturating_add(length - 1)),
-            )
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await
-            // The URL holds the token, which does not belong into a log.
-            .map_err(|error| failed(error.without_url().to_string()))?;
+        let request = async |issued_at| {
+            let token = self
+                .node
+                .create_jwt(
+                    &self.state.database,
+                    &self.state.jwt,
+                    &DownloadJwt {
+                        base: BasePayload {
+                            scope: "file-download".into(),
+                            issuer: "panel".into(),
+                            subject: None,
+                            audience: Vec::new(),
+                            expiration_time: Some(Utc::now().timestamp() + 300),
+                            not_before: None,
+                            issued_at: Some(issued_at),
+                            jwt_id: uuid::Uuid::new_v4().to_string().into(),
+                        },
+                        file_path: format!("/{}", path.trim_start_matches('/')),
+                        ignored_files: &[],
+                        server_uuid: self.server_uuid,
+                        unique_id: uuid::Uuid::new_v4(),
+                        file_name: None,
+                    },
+                )
+                .await?;
+
+            self.client
+                .request_raw(Method::GET, format!("/download/file?token={token}"))
+                .header(
+                    header::RANGE,
+                    format!("bytes={start}-{}", start.saturating_add(length - 1)),
+                )
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await
+                // The URL holds the token, which does not belong into a log.
+                .map_err(|error| failed(error.without_url().to_string()))
+        };
+        let mut response = request(Utc::now().timestamp() - CLOCK_SKEW).await?;
+        // Wings refuses tokens from before its own start, which this one is in its first minute.
+        if response.status() == StatusCode::UNAUTHORIZED {
+            response = request(Utc::now().timestamp()).await?;
+        }
 
         let headers = response.headers();
         let text = |name| headers.get(name).and_then(|value| value.to_str().ok());

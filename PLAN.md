@@ -254,8 +254,12 @@ entities, and last save. If the data cannot be decoded, it says that these are u
 | `cursor` | jsonb | How far the logs were read |
 | `last_run`, `last_error` | timestamp, text | Shown in the interface |
 
-`chunk_manager_signatures`: `uuid`, `hash` (unique), `family`, `title`, `sample` (first trace, up to
-64 KiB), `suspects` (jsonb).
+`chunk_manager_signatures`: `uuid`, `hash` (unique), `family`, `suspects` (jsonb).
+
+`chunk_manager_samples`: `server_uuid`, `signature_uuid`, `title`, `sample` (first trace, up to
+32 KiB), `is_foreign`. Each server has its own, because an issue report only leaves out the names of
+that server's players. A foreign one is from before that and may belong to another server, so a report
+leaves it out. The next error replaces it.
 
 `chunk_manager_problems`: one row per chunk and signature.
 
@@ -384,6 +388,8 @@ chunk into the cleared slot. Other versions and real worlds are still to be test
 - **Restoring everything** puts the whole files back, as long as their hashes still match those from
   right after the deletion, so newer changes cannot be lost. Otherwise it goes chunk by chunk.
 - A restore uses the same steps, lock and journal as a repair.
+- After an interruption, **keeping the files** ends the change as `kept`. Its backup can still be
+  restored. If a region file is missing because of the interruption, all of it is put back.
 
 ### 10.4 Additional table
 
@@ -493,4 +499,8 @@ which it has since 1.0-alpha.1.
 | 2026-12-22 | Chunks missing, unfinished, generated, damaged and restored after a deletion, with a known and a new error in the log. The chunks were written by a script, not by a running server | Told apart, also after a restore was reversed; reading changed no file |
 | 2026-12-22 | Next to Server Experiments in a browser: no copy, one copy, on a copy, and answers that are missing or unexpected. The experiments were rows in the database | Links lead to the same chunk; without an answer nothing is shown |
 | 2026-12-22 | 23 routes as the same five callers | All refused |
+| 2026-12-23 | A 100 MiB log with 1.8 million errors, packed into 595 KiB | Memory of the panel does not grow, before that by about 1 GiB |
+| 2026-12-23 | Update of a panel with a shared error of two servers and a kept interruption, then every failure of 2026-12-22 on panel and Wings 1.2.11 | 61 unit tests pass. Reports name no player, the kept change can be restored, also with its region file missing |
+| 2026-12-23 | Chunk read 8 seconds after a restart of the node | Pass, before that it failed for a minute |
+| 2026-12-23 | Compiled with the development version of panel 1.3.0 | No errors |
 | Open | A copy of a real modded server, files from 1.7.10 and older, a node over a real network | Needed before the first stable release |

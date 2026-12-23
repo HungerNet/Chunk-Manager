@@ -21,10 +21,14 @@ use shared::{
     response::extract_readable_message,
 };
 use std::{collections::BTreeMap, panic::AssertUnwindSafe, time::Duration};
+use tokio::sync::Semaphore;
 
 const BEAT: Duration = Duration::from_secs(10);
 const ATTEMPTS: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(5);
+
+/// Taken while a file is held in memory, so that repairs of several servers do not add up.
+static MEMORY: Semaphore = Semaphore::const_new(1);
 
 /// What a superuser wants to do with an interrupted operation.
 #[derive(Clone, Copy, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
@@ -314,6 +318,7 @@ impl Job {
         index: usize,
         source: Option<&Operation>,
     ) -> Result<(), anyhow::Error> {
+        let _permit = MEMORY.acquire().await?;
         let file = self.operation.files[index].clone();
         let files = &self.writer.files;
         let mut current = Vec::new();
@@ -330,8 +335,8 @@ impl Job {
 
             let uuid = self.operation.uuid;
             backup::store(&self.state, uuid, index, &current).await?;
-            let stored = backup::read(&self.state, uuid, index, MAX_FILE).await;
-            if stored.as_ref().ok() != Some(&current) {
+            let stored = backup::hash(&self.state, uuid, index).await;
+            if stored.as_ref().ok() != Some(before) {
                 tracing::warn!(operation = %uuid, "a stored backup differs: {:?}", stored.err());
                 return Err(display_error(
                     "The panel could not store a correct backup.",
@@ -394,7 +399,10 @@ impl Job {
 
         let (old, slots) = match &file.edit {
             Edit::MoveAway => return Ok(None),
-            Edit::RestoreFile => return backup().await,
+            Edit::RestoreFile => {
+                drop(current);
+                return backup().await;
+            }
             Edit::ClearEntries { slots } => (None, slots),
             Edit::RestoreEntries { slots } => (backup().await?, slots),
         };
@@ -410,6 +418,7 @@ impl Job {
                 };
                 changes.insert(slot, chunk);
             }
+            drop(old);
             edit::replace(&current, &changes)
         })
         .await?
@@ -513,6 +522,7 @@ impl Job {
             return Ok(Area::Replaced);
         }
 
+        let _permit = MEMORY.acquire().await?;
         let again = Area::Again(time);
         let content = read_backup(&self.state, &self.writer.files, &self.operation, index).await?;
         self.writer.upload(again, &file.path, content).await?;
@@ -531,8 +541,13 @@ impl Job {
                     self.resolve_problems().await;
                     return Ok((OperationStatus::Done, None));
                 }
+                let status = if step >= Step::Swapping {
+                    OperationStatus::Kept
+                } else {
+                    OperationStatus::Failed
+                };
                 Ok((
-                    OperationStatus::Failed,
+                    status,
                     Some("The files were left as they were after the interruption.".into()),
                 ))
             }
